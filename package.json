@@ -1,0 +1,19 @@
+{
+  "name": "vision-voice-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:client": "bun build src/client.ts --target browser --outdir public/assets",
+    "dev": "bun run build:client && bun --hot src/server.ts",
+    "start": "bun run build:client && bun src/server.ts",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "hono": "^4.10.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.14",
+    "typescript": "^5.9.3"
+  }
+}
