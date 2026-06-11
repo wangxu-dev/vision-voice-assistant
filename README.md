@@ -26,6 +26,7 @@
 - 摄像头截图。
 - `/api/chat` 占位接口。
 - AI 回复展示与浏览器语音播报。
+- 沉浸式单画面交互界面。
 
 视觉模型已通过 AI SDK 预留火山方舟 OpenAI 兼容接口。未配置密钥时，后端会返回本地占位回复，保证应用仍可启动和演示基础流程。
 
@@ -39,6 +40,7 @@
 - 语音识别：Web Speech API
 - 语音播报：`SpeechSynthesis`
 - 截图：Canvas
+- 图标：Lucide
 
 当前不引入 React、Vue、Tailwind CSS。原因是本项目交互范围较小，原生前端足够支撑演示，也能降低工程复杂度。
 
@@ -125,6 +127,7 @@ doubao-1-5-vision-pro-32k-250115
 - `hono`：后端 Web 框架，用于提供 API 和静态资源服务。
 - `ai`：统一模型调用层。
 - `@ai-sdk/openai-compatible`：接入火山方舟 OpenAI 兼容端点。
+- `lucide`：前端图标库，用于降低界面文字说明。
 - `typescript`：类型检查。
 - `@types/bun`：Bun 运行时类型。
 

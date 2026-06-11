@@ -8,54 +8,42 @@
   </head>
   <body>
     <main class="app-shell">
-      <section class="hero">
-        <div>
-          <p class="eyebrow">AI Vision Voice Assistant</p>
-          <h1>AI 视觉对话助手</h1>
-          <p class="summary">通过摄像头截图和语音输入，让 AI 结合画面回答用户问题。</p>
+      <div class="lens" id="lensSurface" role="button" tabindex="0" aria-label="开始视觉对话">
+        <video id="cameraPreview" autoplay muted playsinline></video>
+        <canvas id="captureCanvas" hidden></canvas>
+
+        <div class="topbar">
+          <div class="status" id="connectionStatus">
+            <i data-lucide="circle"></i>
+            <em>待机</em>
+          </div>
+          <div class="tools">
+            <span class="metric"><i data-lucide="image"></i><strong id="captureCount">0</strong></span>
+            <span class="metric"><i data-lucide="send"></i><strong id="requestCount">0</strong></span>
+            <button class="voice-toggle" id="speakToggleButton" type="button" aria-label="关闭语音播报" aria-pressed="true">
+              <i data-lucide="volume-2"></i>
+            </button>
+          </div>
         </div>
-        <div class="status-pill" id="connectionStatus">未启动</div>
-      </section>
 
-      <section class="workspace">
-        <div class="camera-panel">
-          <video id="cameraPreview" autoplay muted playsinline></video>
-          <canvas id="captureCanvas" hidden></canvas>
+        <div class="lens-idle" id="lensHint">
+          <i data-lucide="camera"></i>
+          <strong>开始</strong>
         </div>
 
-        <aside class="control-panel">
-          <div class="button-row">
-            <button id="startCameraButton" type="button">打开摄像头</button>
-            <button id="listenButton" type="button" disabled>开始语音提问</button>
+        <div class="dialogue" id="dialoguePanel">
+          <div class="line user-line" id="userLine">
+            <i data-lucide="mic"></i>
+            <p id="questionText"></p>
           </div>
-
-          <label class="field">
-            <span>识别到的问题</span>
-            <textarea id="questionInput" rows="4" placeholder="语音识别结果会显示在这里"></textarea>
-          </label>
-
-          <div class="button-row">
-            <button id="sendButton" type="button" disabled>发送给 AI</button>
-            <button id="speakToggleButton" type="button" aria-pressed="true">语音播报：开</button>
+          <div class="line assistant-line" id="assistantLine">
+            <i data-lucide="sparkles"></i>
+            <p id="assistantText"></p>
           </div>
+        </div>
 
-          <div class="meta-grid">
-            <div>
-              <span>截图次数</span>
-              <strong id="captureCount">0</strong>
-            </div>
-            <div>
-              <span>请求次数</span>
-              <strong id="requestCount">0</strong>
-            </div>
-          </div>
-        </aside>
-      </section>
-
-      <section class="dialogue-panel">
-        <h2>对话记录</h2>
-        <div id="messages" class="messages"></div>
-      </section>
+        <div id="messages" class="messages" aria-live="polite"></div>
+      </div>
     </main>
 
     <script type="module" src="/assets/client.js"></script>
