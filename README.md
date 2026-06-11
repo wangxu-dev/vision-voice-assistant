@@ -27,7 +27,7 @@
 - `/api/chat` 占位接口。
 - AI 回复展示与浏览器语音播报。
 
-视觉模型尚未接入，等待最终模型供应商和接口文档确认。
+视觉模型已通过 AI SDK 预留火山方舟 OpenAI 兼容接口。未配置密钥时，后端会返回本地占位回复，保证应用仍可启动和演示基础流程。
 
 ## 技术栈
 
@@ -76,20 +76,20 @@ bun run build:client
 
 ## 环境变量
 
-复制 `.env.example` 为 `.env`，后续按实际模型供应商填写。
+复制 `.env.example` 为 `.env`，按实际模型供应商填写。
 
 ```txt
-DASHSCOPE_API_KEY=
 PORT=3000
+ARK_API_KEY=
+ARK_MODEL=doubao-1-5-vision-pro-32k-250115
+ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
 ```
 
-如果最终不使用阿里模型，会调整为对应供应商的环境变量。
+`ARK_API_KEY` 不要提交到仓库。
 
 ## 模型选择
 
-当前接口预留为“图片 + 文本问题”的视觉理解模型调用。
-
-非阿里方案优先考虑：
+当前选择：
 
 ```txt
 doubao-1-5-vision-pro-32k-250115
@@ -99,7 +99,7 @@ doubao-1-5-vision-pro-32k-250115
 
 - 支持视觉理解，符合题目要求。
 - 国内服务接入和演示稳定性更可控。
-- 可通过图文混排对话接口接入现有后端。
+- 可通过 OpenAI 兼容接口接入 AI SDK。
 
 语音识别和语音播报暂不使用云端语音模型，优先使用浏览器原生能力控制成本。
 
@@ -123,6 +123,8 @@ doubao-1-5-vision-pro-32k-250115
 ## 第三方依赖
 
 - `hono`：后端 Web 框架，用于提供 API 和静态资源服务。
+- `ai`：统一模型调用层。
+- `@ai-sdk/openai-compatible`：接入火山方舟 OpenAI 兼容端点。
 - `typescript`：类型检查。
 - `@types/bun`：Bun 运行时类型。
 

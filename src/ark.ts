@@ -1,0 +1,59 @@
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { generateText } from "ai";
+
+export type VisionChatInput = {
+  question: string;
+  imageDataUrl: string;
+};
+
+const defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3";
+const defaultModel = "doubao-1-5-vision-pro-32k-250115";
+
+const systemPrompt = [
+  "你是一个 AI 视觉对话助手。",
+  "请根据用户提供的摄像头截图和问题作答。",
+  "如果画面中无法确认某个细节，请明确说明不确定，不要编造。",
+  "回答使用中文，简洁自然，适合语音播报。",
+].join("");
+
+export function hasArkConfig() {
+  return Boolean(Bun.env.ARK_API_KEY);
+}
+
+export async function askVisionModel(input: VisionChatInput) {
+  const apiKey = Bun.env.ARK_API_KEY;
+
+  if (!apiKey) {
+    return "当前后端还没有配置 ARK_API_KEY。我已经收到你的问题和摄像头截图，配置模型密钥后会返回真实视觉理解结果。";
+  }
+
+  const provider = createOpenAICompatible({
+    name: "ark",
+    apiKey,
+    baseURL: Bun.env.ARK_BASE_URL ?? defaultBaseUrl,
+  });
+
+  const result = await generateText({
+    model: provider.chatModel(Bun.env.ARK_MODEL ?? defaultModel),
+    temperature: 0.2,
+    maxOutputTokens: 600,
+    system: systemPrompt,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: input.question,
+          },
+          {
+            type: "image",
+            image: input.imageDataUrl,
+          },
+        ],
+      },
+    ],
+  });
+
+  return result.text.trim();
+}

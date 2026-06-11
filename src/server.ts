@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
+import { askVisionModel, hasArkConfig } from "./ark";
 
 type ChatRequest = {
   question?: string;
@@ -9,7 +10,7 @@ type ChatRequest = {
 const app = new Hono();
 
 app.get("/api/health", (context) => {
-  return context.json({ ok: true });
+  return context.json({ ok: true, modelConfigured: hasArkConfig() });
 });
 
 app.post("/api/chat", async (context) => {
@@ -19,10 +20,21 @@ app.post("/api/chat", async (context) => {
     return context.json({ error: "缺少问题或截图。" }, 400);
   }
 
-  return context.json({
-    reply:
-      "后端接口已收到你的问题和当前摄像头截图。等接入阿里模型文档后，这里会返回真实的视觉理解结果。",
-  });
+  if (!body.imageDataUrl.startsWith("data:image/")) {
+    return context.json({ error: "截图格式不正确。" }, 400);
+  }
+
+  try {
+    const reply = await askVisionModel({
+      question: body.question.trim(),
+      imageDataUrl: body.imageDataUrl,
+    });
+
+    return context.json({ reply, modelConfigured: hasArkConfig() });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "视觉模型调用失败。";
+    return context.json({ error: message }, 502);
+  }
 });
 
 app.get("*", serveStatic({ root: "./public" }));
