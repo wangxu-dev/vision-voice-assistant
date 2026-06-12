@@ -60,6 +60,7 @@ let mediaStream: MediaStream | null = null;
 let currentRecognition: BrowserSpeechRecognition | null = null;
 let micEnabled = false;
 let speechEnabled = true;
+let cameraStarting = false;
 let recognitionActive = false;
 let awaitingModel = false;
 let speakingActive = false;
@@ -477,15 +478,30 @@ async function sendQuestion(question: string) {
 }
 
 async function toggleCamera() {
+  if (cameraStarting) {
+    return;
+  }
+
   if (mediaStream) {
     stopCamera();
     return;
   }
 
-  await startCamera();
+  cameraStarting = true;
   micEnabled = true;
   renderSensorButtons();
-  startSpeechRecognition();
+
+  try {
+    await startCamera();
+    startSpeechRecognition();
+  } catch (error) {
+    micEnabled = false;
+    renderSensorButtons();
+    setStatus("启动失败", "idle");
+    throw error;
+  } finally {
+    cameraStarting = false;
+  }
 }
 
 function toggleMicrophone() {
@@ -522,6 +538,7 @@ lensSurface!.addEventListener("click", () => {
   void toggleCamera().catch((error) => {
     const message = error instanceof Error ? error.message : "启动失败";
     setStatus(message, mediaStream ? "live" : "idle");
+    renderSensorButtons();
   });
 });
 
