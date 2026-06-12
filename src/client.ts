@@ -40,15 +40,19 @@ type ConversationTurn = {
   content: string;
 };
 
+type CaptionPair = {
+  id: number;
+  question: string;
+  answer?: string;
+  leaving?: boolean;
+};
+
 const lensSurface = document.querySelector<HTMLDivElement>("#lensSurface");
 const cameraPreview = document.querySelector<HTMLVideoElement>("#cameraPreview");
 const captureCanvas = document.querySelector<HTMLCanvasElement>("#captureCanvas");
 const micToggleButton = document.querySelector<HTMLButtonElement>("#micToggleButton");
 const speakToggleButton = document.querySelector<HTMLButtonElement>("#speakToggleButton");
-const userLine = document.querySelector<HTMLDivElement>("#userLine");
-const questionText = document.querySelector<HTMLParagraphElement>("#questionText");
-const assistantText = document.querySelector<HTMLParagraphElement>("#assistantText");
-const assistantLine = document.querySelector<HTMLDivElement>("#assistantLine");
+const captionStack = document.querySelector<HTMLDivElement>("#captionStack");
 const messages = document.querySelector<HTMLDivElement>("#messages");
 const connectionStatus = document.querySelector<HTMLDivElement>("#connectionStatus");
 
@@ -56,17 +60,23 @@ let mediaStream: MediaStream | null = null;
 let currentRecognition: BrowserSpeechRecognition | null = null;
 let micEnabled = false;
 let speechEnabled = true;
+let cameraStarting = false;
 let recognitionActive = false;
 let awaitingModel = false;
 let speakingActive = false;
 let lastRequestAt = 0;
 let inputDebounceTimer: number | null = null;
 let restartTimer: number | null = null;
+let cameraStopTimer: number | null = null;
 let conversationHistory: ConversationTurn[] = [];
+let captionEntries: CaptionPair[] = [];
+let captionId = 0;
+let activeCaptionId: number | null = null;
 
 const requestCooldownMs = 2500;
 const inputDebounceMs = 700;
 const listenRestartDelayMs = 500;
+const captionExitMs = 980;
 const appIcons = {
   Camera,
   Circle,
@@ -88,10 +98,7 @@ const requiredElements = [
   captureCanvas,
   micToggleButton,
   speakToggleButton,
-  userLine,
-  questionText,
-  assistantText,
-  assistantLine,
+  captionStack,
   messages,
   connectionStatus,
 ];
@@ -100,17 +107,97 @@ if (requiredElements.some((element) => !element)) {
   throw new Error("页面结构不完整，无法启动应用。");
 }
 
-assistantLine!.classList.add("is-empty");
-userLine!.classList.add("is-empty");
-
-function setStatus(text: string, state: "idle" | "live" | "listening" | "thinking" = "idle") {
-  const iconName = state === "listening" ? "mic" : state === "thinking" ? "loader-circle" : "circle";
+function setStatus(
+  text: string,
+  state: "idle" | "starting" | "live" | "listening" | "thinking" = "idle",
+) {
+  const iconName =
+    state === "listening" ? "mic" : state === "thinking" || state === "starting" ? "loader-circle" : "circle";
   connectionStatus!.innerHTML = `<i data-lucide="${iconName}"></i><em></em>`;
   connectionStatus!.querySelector("em")!.textContent = text;
   createIcons({ icons: appIcons });
-  lensSurface!.classList.toggle("is-live", state !== "idle");
+  lensSurface!.classList.toggle("is-starting", state === "starting");
+  lensSurface!.classList.toggle("is-live", state !== "idle" && state !== "starting");
   lensSurface!.classList.toggle("is-listening", state === "listening");
   lensSurface!.classList.toggle("is-thinking", state === "thinking");
+  lensSurface!.classList.toggle("is-speaking", text === "播报中");
+}
+
+function renderCaptions() {
+  captionStack!.innerHTML = "";
+
+  const visibleEntries = captionEntries
+    .filter((entry) => entry.leaving || entry.id === activeCaptionId)
+    .slice(-2);
+
+  captionStack!.classList.toggle("is-empty", visibleEntries.length === 0);
+
+  visibleEntries.forEach((entry, index, entries) => {
+    const pair = document.createElement("div");
+    pair.className = "caption-pair";
+    pair.classList.toggle("is-current", entry.id === activeCaptionId && !entry.leaving);
+    pair.classList.toggle("is-old", index < entries.length - 1 || entry.leaving);
+    pair.classList.toggle("is-leaving", entry.leaving ?? false);
+
+    if (entry.question) {
+      const question = document.createElement("p");
+      question.className = "caption-line question";
+      question.textContent = entry.question;
+      pair.append(question);
+    }
+
+    if (entry.answer) {
+      const answer = document.createElement("p");
+      answer.className = "caption-line answer";
+      answer.textContent = entry.answer;
+      pair.append(answer);
+    }
+
+    captionStack!.append(pair);
+  });
+}
+
+function exitCaptionPair(id: number) {
+  const entry = captionEntries.find((item) => item.id === id);
+  if (!entry || entry.leaving) {
+    return;
+  }
+
+  entry.leaving = true;
+  renderCaptions();
+
+  window.setTimeout(() => {
+    captionEntries = captionEntries.filter((item) => item.id !== id);
+    renderCaptions();
+  }, captionExitMs);
+}
+
+function pushCaptionQuestion(text: string) {
+  const leavingIds = captionEntries
+    .filter((entry) => !entry.leaving)
+    .map((entry) => entry.id);
+  const entry: CaptionPair = { id: captionId, question: text };
+  captionId += 1;
+  activeCaptionId = entry.id;
+  captionEntries = [...captionEntries, entry].slice(-3);
+  renderCaptions();
+  leavingIds.forEach((id) => exitCaptionPair(id));
+}
+
+function pushCaptionAnswer(text: string) {
+  const current = [...captionEntries].reverse().find((entry) => !entry.leaving && !entry.answer);
+
+  if (current) {
+    current.answer = text;
+    renderCaptions();
+    return;
+  }
+
+  const entry: CaptionPair = { id: captionId, question: "", answer: text };
+  captionId += 1;
+  activeCaptionId = entry.id;
+  captionEntries = [...captionEntries, entry].slice(-3);
+  renderCaptions();
 }
 
 function renderSensorButtons() {
@@ -134,6 +221,11 @@ function clearTimers() {
     window.clearTimeout(restartTimer);
     restartTimer = null;
   }
+
+  if (cameraStopTimer) {
+    window.clearTimeout(cameraStopTimer);
+    cameraStopTimer = null;
+  }
 }
 
 function stopSpeechPlayback() {
@@ -144,9 +236,10 @@ function stopSpeechPlayback() {
 }
 
 function addMessage(role: "user" | "assistant", text: string) {
-  if (role === "assistant") {
-    assistantText!.textContent = text;
-    assistantLine!.classList.remove("is-empty");
+  if (role === "user") {
+    pushCaptionQuestion(text);
+  } else {
+    pushCaptionAnswer(text);
   }
 
   const item = document.createElement("div");
@@ -156,6 +249,12 @@ function addMessage(role: "user" | "assistant", text: string) {
 }
 
 async function startCamera() {
+  if (cameraStopTimer) {
+    window.clearTimeout(cameraStopTimer);
+    cameraStopTimer = null;
+  }
+
+  setStatus("启动中", "starting");
   mediaStream = await navigator.mediaDevices.getUserMedia({
     video: { width: { ideal: 1280 }, height: { ideal: 720 } },
     audio: false,
@@ -163,6 +262,7 @@ async function startCamera() {
 
   cameraPreview!.srcObject = mediaStream;
   await cameraPreview!.play();
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
   setStatus("已就绪", "live");
 }
 
@@ -171,15 +271,21 @@ function stopCamera() {
   stopRecognition();
   stopSpeechPlayback();
   micEnabled = false;
-  mediaStream?.getTracks().forEach((track) => track.stop());
-  mediaStream = null;
-  cameraPreview!.srcObject = null;
-  questionText!.textContent = "";
-  assistantText!.textContent = "";
-  userLine!.classList.add("is-empty");
-  assistantLine!.classList.add("is-empty");
+  captionEntries = [];
+  activeCaptionId = null;
+  renderCaptions();
   setStatus("待机", "idle");
   renderSensorButtons();
+
+  const streamToStop = mediaStream;
+  mediaStream = null;
+  cameraStopTimer = window.setTimeout(() => {
+    streamToStop?.getTracks().forEach((track) => track.stop());
+    if (!mediaStream) {
+      cameraPreview!.srcObject = null;
+    }
+    cameraStopTimer = null;
+  }, 420);
 }
 
 function captureFrame() {
@@ -258,9 +364,6 @@ function submitRecognizedText(transcript: string) {
     return;
   }
 
-  questionText!.textContent = transcript;
-  userLine!.classList.remove("is-empty");
-
   if (inputDebounceTimer) {
     window.clearTimeout(inputDebounceTimer);
   }
@@ -299,7 +402,7 @@ function startSpeechRecognition() {
   recognition.onerror = () => {
     recognitionActive = false;
     currentRecognition = null;
-    setStatus("识别失败", mediaStream ? "live" : "idle");
+    setStatus(micEnabled ? "已就绪" : "安静", mediaStream ? "live" : "idle");
     scheduleListening();
   };
   recognition.onend = () => {
@@ -375,15 +478,30 @@ async function sendQuestion(question: string) {
 }
 
 async function toggleCamera() {
+  if (cameraStarting) {
+    return;
+  }
+
   if (mediaStream) {
     stopCamera();
     return;
   }
 
-  await startCamera();
+  cameraStarting = true;
   micEnabled = true;
   renderSensorButtons();
-  startSpeechRecognition();
+
+  try {
+    await startCamera();
+    startSpeechRecognition();
+  } catch (error) {
+    micEnabled = false;
+    renderSensorButtons();
+    setStatus("启动失败", "idle");
+    throw error;
+  } finally {
+    cameraStarting = false;
+  }
 }
 
 function toggleMicrophone() {
@@ -420,6 +538,7 @@ lensSurface!.addEventListener("click", () => {
   void toggleCamera().catch((error) => {
     const message = error instanceof Error ? error.message : "启动失败";
     setStatus(message, mediaStream ? "live" : "idle");
+    renderSensorButtons();
   });
 });
 

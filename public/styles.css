@@ -77,11 +77,11 @@ button {
 .lens {
   position: relative;
   display: block;
-  width: min(1040px, 74vw);
-  height: min(720px, 72vh);
+  width: min(1180px, 75vw);
+  height: min(780px, 75vh);
   overflow: hidden;
   border: 1px solid rgb(245 244 236 / 10%);
-  border-radius: 26px;
+  border-radius: 18px;
   padding: 0;
   background: #151815;
   color: inherit;
@@ -89,20 +89,44 @@ button {
   box-shadow:
     0 42px 120px rgb(38 48 42 / 24%),
     inset 0 0 0 1px rgb(255 255 255 / 4%);
+  transition:
+    border-color 360ms ease,
+    box-shadow 360ms ease,
+    transform 360ms ease;
 }
 
 .lens::after {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: 1;
   pointer-events: none;
   background:
     linear-gradient(180deg, rgb(0 0 0 / 42%), transparent 24%, transparent 60%, rgb(0 0 0 / 56%)),
     linear-gradient(90deg, rgb(14 18 16 / 46%), transparent 28%, transparent 72%, rgb(14 18 16 / 40%));
 }
 
+.lens::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(115deg, transparent 18%, rgb(245 244 236 / 9%) 42%, transparent 66%),
+    linear-gradient(180deg, rgb(245 244 236 / 4%), transparent 45%, rgb(245 244 236 / 5%));
+  opacity: 0;
+  transform: translateX(-12%) scale(1.04);
+  transition: opacity 220ms ease;
+}
+
+.lens.is-starting::before {
+  opacity: 1;
+  animation: lens-wake 900ms cubic-bezier(0.22, 0.8, 0.24, 1) infinite alternate;
+}
+
 .lens:focus-visible {
-  outline: 2px solid #6fd0b2;
+  outline: 2px solid rgb(245 244 236 / 24%);
   outline-offset: 3px;
 }
 
@@ -124,8 +148,32 @@ button {
   transform: scale(1);
 }
 
+.lens.is-starting {
+  border-color: rgb(245 244 236 / 14%);
+}
+
+.lens.is-starting .lens-idle {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
 .lens.is-listening video {
   filter: saturate(1.08) contrast(1.04);
+}
+
+.lens.is-listening {
+  border-color: rgb(245 244 236 / 13%);
+  box-shadow:
+    0 42px 120px rgb(38 48 42 / 24%),
+    inset 0 0 0 1px rgb(255 255 255 / 5%);
+}
+
+.lens.is-thinking {
+  border-color: rgb(245 244 236 / 14%);
+}
+
+.lens.is-speaking {
+  border-color: rgb(245 244 236 / 13%);
 }
 
 .topbar,
@@ -184,6 +232,28 @@ button {
   fill: currentColor;
 }
 
+.lens.is-starting .status svg,
+.lens.is-thinking .status svg {
+  animation: status-spin 900ms linear infinite;
+}
+
+@keyframes status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lens-wake {
+  from {
+    transform: translateX(-12%) scale(1.04);
+    opacity: 0.46;
+  }
+  to {
+    transform: translateX(12%) scale(1.04);
+    opacity: 0.82;
+  }
+}
+
 .tools {
   top: 22px;
   right: 22px;
@@ -201,8 +271,8 @@ button {
 
 .mic-toggle,
 .voice-toggle {
-  width: 46px;
-  height: 38px;
+  width: 48px;
+  height: 40px;
   border-radius: 999px;
   padding: 0;
   color: #e9e4d3;
@@ -221,11 +291,20 @@ button {
   border-color: rgb(245 244 236 / 22%);
   background: rgb(245 244 236 / 10%);
   outline: none;
-  transform: translateY(-1px);
+}
+
+.mic-toggle:active,
+.voice-toggle:active {
+  transform: scale(0.94);
 }
 
 .mic-toggle[aria-pressed="true"] {
-  color: #94f0cc;
+  color: #f5f4ec;
+  background: rgb(245 244 236 / 13%);
+}
+
+.voice-toggle[aria-pressed="true"] {
+  background: rgb(245 244 236 / 10%);
 }
 
 .lens-idle {
@@ -285,30 +364,98 @@ button {
     transform 220ms ease;
 }
 
-.line svg {
-  display: none;
+.caption-stack {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  transition:
+    opacity 220ms ease,
+    transform 220ms ease;
 }
 
-.line p {
+.caption-stack.is-empty {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.caption-pair {
+  display: grid;
+  gap: 5px;
+  justify-items: start;
+  max-width: 100%;
+  animation: caption-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.caption-pair.is-current {
+  opacity: 1;
+}
+
+.caption-pair.is-old {
+  opacity: 0.62;
+}
+
+.caption-pair.is-leaving {
+  animation: caption-drift 980ms cubic-bezier(0.22, 0.8, 0.24, 1) forwards;
+}
+
+.caption-line {
   margin: 0;
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid rgb(245 244 236 / 9%);
+  border-radius: 999px;
+  padding: 8px 12px;
+  background: rgb(13 17 15 / 30%);
+  color: rgb(245 244 236 / 76%);
   line-height: 1.4;
   text-align: left;
   font-size: 13px;
   font-weight: 500;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 10%);
+  backdrop-filter: blur(12px);
 }
 
-.assistant-line {
-  color: #f7ecd0;
+.caption-pair.is-current .caption-line {
+  color: #f5f4ec;
+  background: rgb(13 17 15 / 34%);
 }
 
-.assistant-line.is-empty {
-  opacity: 0;
-  transform: translateY(8px);
+.caption-line.answer {
+  border-color: rgb(255 231 180 / 14%);
+  color: #ffe7b4;
+  background: rgb(52 39 22 / 32%);
 }
 
-.user-line.is-empty {
-  opacity: 0;
-  transform: translateY(8px);
+.caption-pair.is-old .caption-line {
+  color: rgb(245 244 236 / 58%);
+}
+
+.caption-pair.is-old .caption-line.answer {
+  color: rgb(255 231 180 / 76%);
+}
+
+@keyframes caption-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes caption-drift {
+  0% {
+    opacity: 0.72;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.992);
+    filter: blur(0.7px);
+  }
 }
 
 .messages {
@@ -317,13 +464,14 @@ button {
 
 @media (max-width: 720px) {
   .app-shell {
-    padding: 14px;
+    padding: 0;
   }
 
   .lens {
-    width: 100%;
-    height: min(680px, 78vh);
-    border-radius: 20px;
+    width: 100vw;
+    height: 100dvh;
+    border-width: 0;
+    border-radius: 0;
   }
 
   .topbar {
@@ -333,8 +481,15 @@ button {
   }
 
   .tools {
-    top: 14px;
-    right: 14px;
+    top: auto;
+    right: auto;
+    bottom: max(18px, env(safe-area-inset-bottom));
+    left: 50%;
+    width: 75vw;
+    max-width: 300px;
+    justify-content: space-between;
+    gap: 0;
+    transform: translateX(-50%);
   }
 
   .dialogue {
