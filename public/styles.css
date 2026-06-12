@@ -89,6 +89,10 @@ button {
   box-shadow:
     0 42px 120px rgb(38 48 42 / 24%),
     inset 0 0 0 1px rgb(255 255 255 / 4%);
+  transition:
+    border-color 360ms ease,
+    box-shadow 360ms ease,
+    transform 360ms ease;
 }
 
 .lens::after {
@@ -124,8 +128,33 @@ button {
   transform: scale(1);
 }
 
+.lens.is-starting {
+  border-color: rgb(247 236 208 / 18%);
+}
+
+.lens.is-starting .lens-idle {
+  opacity: 0.72;
+  transform: scale(0.99);
+}
+
 .lens.is-listening video {
   filter: saturate(1.08) contrast(1.04);
+}
+
+.lens.is-listening {
+  border-color: rgb(148 240 204 / 34%);
+  box-shadow:
+    0 42px 120px rgb(38 48 42 / 24%),
+    0 0 0 1px rgb(148 240 204 / 12%),
+    inset 0 0 0 1px rgb(255 255 255 / 5%);
+}
+
+.lens.is-thinking {
+  border-color: rgb(247 236 208 / 26%);
+}
+
+.lens.is-speaking {
+  border-color: rgb(247 236 208 / 22%);
 }
 
 .topbar,
@@ -182,6 +211,17 @@ button {
   width: 10px;
   height: 10px;
   fill: currentColor;
+}
+
+.lens.is-starting .status svg,
+.lens.is-thinking .status svg {
+  animation: status-spin 900ms linear infinite;
+}
+
+@keyframes status-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .tools {
@@ -285,30 +325,66 @@ button {
     transform 220ms ease;
 }
 
-.line svg {
-  display: none;
+.caption-stack {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  transition:
+    opacity 220ms ease,
+    transform 220ms ease;
 }
 
-.line p {
+.caption-stack.is-empty {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.caption-line {
   margin: 0;
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid rgb(245 244 236 / 9%);
+  border-radius: 999px;
+  padding: 8px 12px;
+  background: rgb(13 17 15 / 30%);
+  color: rgb(245 244 236 / 76%);
   line-height: 1.4;
   text-align: left;
   font-size: 13px;
   font-weight: 500;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 10%);
+  backdrop-filter: blur(12px);
+  animation: caption-in 260ms ease both;
 }
 
-.assistant-line {
-  color: #f7ecd0;
+.caption-line.is-current {
+  color: #f5f4ec;
+  background: rgb(13 17 15 / 34%);
 }
 
-.assistant-line.is-empty {
-  opacity: 0;
-  transform: translateY(8px);
+.caption-line.is-old {
+  opacity: 0.58;
+  animation:
+    caption-in 220ms ease both,
+    caption-drift 5200ms ease 1600ms forwards;
 }
 
-.user-line.is-empty {
-  opacity: 0;
-  transform: translateY(8px);
+@keyframes caption-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes caption-drift {
+  to {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
 }
 
 .messages {

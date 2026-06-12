@@ -45,10 +45,7 @@ const cameraPreview = document.querySelector<HTMLVideoElement>("#cameraPreview")
 const captureCanvas = document.querySelector<HTMLCanvasElement>("#captureCanvas");
 const micToggleButton = document.querySelector<HTMLButtonElement>("#micToggleButton");
 const speakToggleButton = document.querySelector<HTMLButtonElement>("#speakToggleButton");
-const userLine = document.querySelector<HTMLDivElement>("#userLine");
-const questionText = document.querySelector<HTMLParagraphElement>("#questionText");
-const assistantText = document.querySelector<HTMLParagraphElement>("#assistantText");
-const assistantLine = document.querySelector<HTMLDivElement>("#assistantLine");
+const captionStack = document.querySelector<HTMLDivElement>("#captionStack");
 const messages = document.querySelector<HTMLDivElement>("#messages");
 const connectionStatus = document.querySelector<HTMLDivElement>("#connectionStatus");
 
@@ -62,11 +59,15 @@ let speakingActive = false;
 let lastRequestAt = 0;
 let inputDebounceTimer: number | null = null;
 let restartTimer: number | null = null;
+let cameraStopTimer: number | null = null;
 let conversationHistory: ConversationTurn[] = [];
+let captionEntries: Array<{ id: number; role: "user" | "assistant"; text: string }> = [];
+let captionId = 0;
 
 const requestCooldownMs = 2500;
 const inputDebounceMs = 700;
 const listenRestartDelayMs = 500;
+const captionVisibleMs = 12000;
 const appIcons = {
   Camera,
   Circle,
@@ -88,10 +89,7 @@ const requiredElements = [
   captureCanvas,
   micToggleButton,
   speakToggleButton,
-  userLine,
-  questionText,
-  assistantText,
-  assistantLine,
+  captionStack,
   messages,
   connectionStatus,
 ];
@@ -100,17 +98,46 @@ if (requiredElements.some((element) => !element)) {
   throw new Error("页面结构不完整，无法启动应用。");
 }
 
-assistantLine!.classList.add("is-empty");
-userLine!.classList.add("is-empty");
-
-function setStatus(text: string, state: "idle" | "live" | "listening" | "thinking" = "idle") {
-  const iconName = state === "listening" ? "mic" : state === "thinking" ? "loader-circle" : "circle";
+function setStatus(
+  text: string,
+  state: "idle" | "starting" | "live" | "listening" | "thinking" = "idle",
+) {
+  const iconName =
+    state === "listening" ? "mic" : state === "thinking" || state === "starting" ? "loader-circle" : "circle";
   connectionStatus!.innerHTML = `<i data-lucide="${iconName}"></i><em></em>`;
   connectionStatus!.querySelector("em")!.textContent = text;
   createIcons({ icons: appIcons });
-  lensSurface!.classList.toggle("is-live", state !== "idle");
+  lensSurface!.classList.toggle("is-starting", state === "starting");
+  lensSurface!.classList.toggle("is-live", state !== "idle" && state !== "starting");
   lensSurface!.classList.toggle("is-listening", state === "listening");
   lensSurface!.classList.toggle("is-thinking", state === "thinking");
+  lensSurface!.classList.toggle("is-speaking", text === "播报中");
+}
+
+function renderCaptions() {
+  captionStack!.innerHTML = "";
+  captionStack!.classList.toggle("is-empty", captionEntries.length === 0);
+
+  captionEntries.slice(-4).forEach((entry, index, entries) => {
+    const item = document.createElement("p");
+    item.className = "caption-line";
+    item.classList.toggle("is-current", index === entries.length - 1);
+    item.classList.toggle("is-old", index < entries.length - 1);
+    item.textContent = entry.text;
+    captionStack!.append(item);
+  });
+}
+
+function pushCaption(role: "user" | "assistant", text: string) {
+  const entry = { id: captionId, role, text };
+  captionId += 1;
+  captionEntries = [...captionEntries, entry].slice(-4);
+  renderCaptions();
+
+  window.setTimeout(() => {
+    captionEntries = captionEntries.filter((item) => item.id !== entry.id);
+    renderCaptions();
+  }, captionVisibleMs);
 }
 
 function renderSensorButtons() {
@@ -134,6 +161,11 @@ function clearTimers() {
     window.clearTimeout(restartTimer);
     restartTimer = null;
   }
+
+  if (cameraStopTimer) {
+    window.clearTimeout(cameraStopTimer);
+    cameraStopTimer = null;
+  }
 }
 
 function stopSpeechPlayback() {
@@ -144,10 +176,7 @@ function stopSpeechPlayback() {
 }
 
 function addMessage(role: "user" | "assistant", text: string) {
-  if (role === "assistant") {
-    assistantText!.textContent = text;
-    assistantLine!.classList.remove("is-empty");
-  }
+  pushCaption(role, text);
 
   const item = document.createElement("div");
   item.className = `message ${role}`;
@@ -156,6 +185,12 @@ function addMessage(role: "user" | "assistant", text: string) {
 }
 
 async function startCamera() {
+  if (cameraStopTimer) {
+    window.clearTimeout(cameraStopTimer);
+    cameraStopTimer = null;
+  }
+
+  setStatus("启动中", "starting");
   mediaStream = await navigator.mediaDevices.getUserMedia({
     video: { width: { ideal: 1280 }, height: { ideal: 720 } },
     audio: false,
@@ -163,6 +198,7 @@ async function startCamera() {
 
   cameraPreview!.srcObject = mediaStream;
   await cameraPreview!.play();
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
   setStatus("已就绪", "live");
 }
 
@@ -171,15 +207,20 @@ function stopCamera() {
   stopRecognition();
   stopSpeechPlayback();
   micEnabled = false;
-  mediaStream?.getTracks().forEach((track) => track.stop());
-  mediaStream = null;
-  cameraPreview!.srcObject = null;
-  questionText!.textContent = "";
-  assistantText!.textContent = "";
-  userLine!.classList.add("is-empty");
-  assistantLine!.classList.add("is-empty");
+  captionEntries = [];
+  renderCaptions();
   setStatus("待机", "idle");
   renderSensorButtons();
+
+  const streamToStop = mediaStream;
+  mediaStream = null;
+  cameraStopTimer = window.setTimeout(() => {
+    streamToStop?.getTracks().forEach((track) => track.stop());
+    if (!mediaStream) {
+      cameraPreview!.srcObject = null;
+    }
+    cameraStopTimer = null;
+  }, 420);
 }
 
 function captureFrame() {
@@ -257,9 +298,6 @@ function submitRecognizedText(transcript: string) {
   if (!transcript) {
     return;
   }
-
-  questionText!.textContent = transcript;
-  userLine!.classList.remove("is-empty");
 
   if (inputDebounceTimer) {
     window.clearTimeout(inputDebounceTimer);
