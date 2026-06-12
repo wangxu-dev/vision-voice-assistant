@@ -337,7 +337,7 @@ function startSpeechRecognition() {
   recognition.onerror = () => {
     recognitionActive = false;
     currentRecognition = null;
-    setStatus("识别失败", mediaStream ? "live" : "idle");
+    setStatus(micEnabled ? "已就绪" : "安静", mediaStream ? "live" : "idle");
     scheduleListening();
   };
   recognition.onend = () => {
