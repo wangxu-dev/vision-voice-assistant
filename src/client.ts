@@ -32,6 +32,10 @@ type BrowserSpeechRecognition = {
 };
 
 type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
+type ConversationTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
 
 const lensSurface = document.querySelector<HTMLDivElement>("#lensSurface");
 const cameraPreview = document.querySelector<HTMLVideoElement>("#cameraPreview");
@@ -55,6 +59,7 @@ let conversationActive = false;
 let recognitionActive = false;
 let awaitingModel = false;
 let restartTimer: number | null = null;
+let conversationHistory: ConversationTurn[] = [];
 
 const requestCooldownMs = 2500;
 const listenRestartDelayMs = 700;
@@ -235,12 +240,13 @@ async function sendQuestion(question: string) {
   try {
     setStatus("思考中", "thinking");
     const imageDataUrl = captureFrame();
+    const history = conversationHistory.slice(-6);
     addMessage("user", question);
 
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, imageDataUrl }),
+      body: JSON.stringify({ question, imageDataUrl, history }),
     });
 
     const data = (await response.json().catch(() => null)) as ChatResponse | null;
@@ -256,6 +262,11 @@ async function sendQuestion(question: string) {
 
     requestCount += 1;
     requestCountEl!.textContent = String(requestCount);
+    const newTurns: ConversationTurn[] = [
+      { role: "user", content: question },
+      { role: "assistant", content: reply },
+    ];
+    conversationHistory = [...conversationHistory, ...newTurns].slice(-8);
     addMessage("assistant", reply);
     speak(reply);
     setStatus("已回复", "live");

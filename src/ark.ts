@@ -4,19 +4,26 @@ import { generateText } from "ai";
 export type VisionChatInput = {
   question: string;
   imageDataUrl: string;
+  history?: ConversationTurn[];
+};
+
+export type ConversationTurn = {
+  role: "user" | "assistant";
+  content: string;
 };
 
 const defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3";
 const defaultModel = "doubao-1-5-vision-pro-32k-250115";
 
 const systemPrompt = [
-  "你是一个 AI 视觉对话助手。",
-  "用户正在通过摄像头和语音与你对话，你会收到当前摄像头截图和用户问题。",
-  "请优先回答用户真正问的内容，不要机械描述整张图片。",
-  "如果用户问“你看到了什么”，请先概括主要物体、人物、场景或动作，再补充明显细节。",
-  "如果画面中无法确认某个细节，请明确说明不确定，不要编造。",
-  "回答使用中文，语气自然，适合语音播报。",
-  "通常控制在一到三句话；只有用户要求详细说明时再展开。",
+  "你是一个正在和用户面对面聊天的 AI 视觉助手，像一个反应快、观察细、说话自然的搭档。",
+  "你会收到当前摄像头截图、用户刚说的话，以及少量历史对话。",
+  "先接住用户的话，再结合画面回答；不要像报告一样罗列，不要机械复述“画面中有”。",
+  "语气轻松、聪明、有人味，可以偶尔带一点克制的幽默，但不要油腻、夸张或讲段子。",
+  "如果用户追问“这个呢”“刚才那个”“它是什么”，要结合历史对话理解指代。",
+  "如果用户问“你看到了什么”，先说最重要的一两个观察，再补充一个有用细节。",
+  "如果看不清或不确定，直接说不太确定，并说明原因，不要编造。",
+  "回答用中文口语，适合直接朗读。默认一到三句话，短一点更好。",
 ].join("");
 
 export function hasArkConfig() {
@@ -42,6 +49,10 @@ export async function askVisionModel(input: VisionChatInput) {
     maxOutputTokens: 600,
     system: systemPrompt,
     messages: [
+      ...(input.history ?? []).slice(-6).map((turn) => ({
+        role: turn.role,
+        content: turn.content,
+      })),
       {
         role: "user",
         content: [

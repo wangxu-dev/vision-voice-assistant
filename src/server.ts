@@ -1,10 +1,11 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
-import { askVisionModel, hasArkConfig } from "./ark";
+import { askVisionModel, hasArkConfig, type ConversationTurn } from "./ark";
 
 type ChatRequest = {
   question?: string;
   imageDataUrl?: string;
+  history?: ConversationTurn[];
 };
 
 const app = new Hono();
@@ -28,6 +29,7 @@ app.post("/api/chat", async (context) => {
     const reply = await askVisionModel({
       question: body.question.trim(),
       imageDataUrl: body.imageDataUrl,
+      history: normalizeHistory(body.history),
     });
 
     return context.json({ reply, modelConfigured: hasArkConfig() });
@@ -36,6 +38,26 @@ app.post("/api/chat", async (context) => {
     return context.json({ error: message }, 502);
   }
 });
+
+function normalizeHistory(history: ChatRequest["history"]) {
+  if (!Array.isArray(history)) {
+    return [];
+  }
+
+  return history
+    .filter((item) => {
+      return (
+        (item.role === "user" || item.role === "assistant") &&
+        typeof item.content === "string" &&
+        item.content.trim()
+      );
+    })
+    .slice(-6)
+    .map((item) => ({
+      role: item.role,
+      content: item.content.trim().slice(0, 600),
+    }));
+}
 
 app.get("*", serveStatic({ root: "./public" }));
 app.get("*", serveStatic({ path: "./public/index.html" }));
