@@ -40,6 +40,13 @@ type ConversationTurn = {
   content: string;
 };
 
+type CaptionPair = {
+  id: number;
+  question: string;
+  answer?: string;
+  leaving?: boolean;
+};
+
 const lensSurface = document.querySelector<HTMLDivElement>("#lensSurface");
 const cameraPreview = document.querySelector<HTMLVideoElement>("#cameraPreview");
 const captureCanvas = document.querySelector<HTMLCanvasElement>("#captureCanvas");
@@ -61,13 +68,14 @@ let inputDebounceTimer: number | null = null;
 let restartTimer: number | null = null;
 let cameraStopTimer: number | null = null;
 let conversationHistory: ConversationTurn[] = [];
-let captionEntries: Array<{ id: number; role: "user" | "assistant"; text: string }> = [];
+let captionEntries: CaptionPair[] = [];
 let captionId = 0;
+let activeCaptionId: number | null = null;
 
 const requestCooldownMs = 2500;
 const inputDebounceMs = 700;
 const listenRestartDelayMs = 500;
-const captionVisibleMs = 12000;
+const captionExitMs = 980;
 const appIcons = {
   Camera,
   Circle,
@@ -116,28 +124,79 @@ function setStatus(
 
 function renderCaptions() {
   captionStack!.innerHTML = "";
-  captionStack!.classList.toggle("is-empty", captionEntries.length === 0);
 
-  captionEntries.slice(-4).forEach((entry, index, entries) => {
-    const item = document.createElement("p");
-    item.className = "caption-line";
-    item.classList.toggle("is-current", index === entries.length - 1);
-    item.classList.toggle("is-old", index < entries.length - 1);
-    item.textContent = entry.text;
-    captionStack!.append(item);
+  const visibleEntries = captionEntries
+    .filter((entry) => entry.leaving || entry.id === activeCaptionId)
+    .slice(-2);
+
+  captionStack!.classList.toggle("is-empty", visibleEntries.length === 0);
+
+  visibleEntries.forEach((entry, index, entries) => {
+    const pair = document.createElement("div");
+    pair.className = "caption-pair";
+    pair.classList.toggle("is-current", entry.id === activeCaptionId && !entry.leaving);
+    pair.classList.toggle("is-old", index < entries.length - 1 || entry.leaving);
+    pair.classList.toggle("is-leaving", entry.leaving ?? false);
+
+    if (entry.question) {
+      const question = document.createElement("p");
+      question.className = "caption-line question";
+      question.textContent = entry.question;
+      pair.append(question);
+    }
+
+    if (entry.answer) {
+      const answer = document.createElement("p");
+      answer.className = "caption-line answer";
+      answer.textContent = entry.answer;
+      pair.append(answer);
+    }
+
+    captionStack!.append(pair);
   });
 }
 
-function pushCaption(role: "user" | "assistant", text: string) {
-  const entry = { id: captionId, role, text };
-  captionId += 1;
-  captionEntries = [...captionEntries, entry].slice(-4);
+function exitCaptionPair(id: number) {
+  const entry = captionEntries.find((item) => item.id === id);
+  if (!entry || entry.leaving) {
+    return;
+  }
+
+  entry.leaving = true;
   renderCaptions();
 
   window.setTimeout(() => {
-    captionEntries = captionEntries.filter((item) => item.id !== entry.id);
+    captionEntries = captionEntries.filter((item) => item.id !== id);
     renderCaptions();
-  }, captionVisibleMs);
+  }, captionExitMs);
+}
+
+function pushCaptionQuestion(text: string) {
+  const leavingIds = captionEntries
+    .filter((entry) => !entry.leaving)
+    .map((entry) => entry.id);
+  const entry: CaptionPair = { id: captionId, question: text };
+  captionId += 1;
+  activeCaptionId = entry.id;
+  captionEntries = [...captionEntries, entry].slice(-3);
+  renderCaptions();
+  leavingIds.forEach((id) => exitCaptionPair(id));
+}
+
+function pushCaptionAnswer(text: string) {
+  const current = [...captionEntries].reverse().find((entry) => !entry.leaving && !entry.answer);
+
+  if (current) {
+    current.answer = text;
+    renderCaptions();
+    return;
+  }
+
+  const entry: CaptionPair = { id: captionId, question: "", answer: text };
+  captionId += 1;
+  activeCaptionId = entry.id;
+  captionEntries = [...captionEntries, entry].slice(-3);
+  renderCaptions();
 }
 
 function renderSensorButtons() {
@@ -176,7 +235,11 @@ function stopSpeechPlayback() {
 }
 
 function addMessage(role: "user" | "assistant", text: string) {
-  pushCaption(role, text);
+  if (role === "user") {
+    pushCaptionQuestion(text);
+  } else {
+    pushCaptionAnswer(text);
+  }
 
   const item = document.createElement("div");
   item.className = `message ${role}`;
@@ -208,6 +271,7 @@ function stopCamera() {
   stopSpeechPlayback();
   micEnabled = false;
   captionEntries = [];
+  activeCaptionId = null;
   renderCaptions();
   setStatus("待机", "idle");
   renderSensorButtons();
