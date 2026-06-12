@@ -51,13 +51,9 @@ const assistantText = document.querySelector<HTMLParagraphElement>("#assistantTe
 const assistantLine = document.querySelector<HTMLDivElement>("#assistantLine");
 const messages = document.querySelector<HTMLDivElement>("#messages");
 const connectionStatus = document.querySelector<HTMLDivElement>("#connectionStatus");
-const captureCountEl = document.querySelector<HTMLElement>("#captureCount");
-const requestCountEl = document.querySelector<HTMLElement>("#requestCount");
 
 let mediaStream: MediaStream | null = null;
 let currentRecognition: BrowserSpeechRecognition | null = null;
-let captureCount = 0;
-let requestCount = 0;
 let micEnabled = false;
 let speechEnabled = true;
 let recognitionActive = false;
@@ -98,8 +94,6 @@ const requiredElements = [
   assistantLine,
   messages,
   connectionStatus,
-  captureCountEl,
-  requestCountEl,
 ];
 
 if (requiredElements.some((element) => !element)) {
@@ -204,8 +198,6 @@ function captureFrame() {
   }
 
   context.drawImage(cameraPreview, 0, 0, captureCanvas.width, captureCanvas.height);
-  captureCount += 1;
-  captureCountEl!.textContent = String(captureCount);
 
   return captureCanvas.toDataURL("image/jpeg", 0.72);
 }
@@ -218,18 +210,23 @@ function speak(text: string) {
 
   stopRecognition();
   stopSpeechPlayback();
+  speakingActive = true;
+  setStatus("播报中", "live");
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "zh-CN";
   utterance.rate = 1;
   utterance.onstart = () => {
     speakingActive = true;
+    setStatus("播报中", "live");
   };
   utterance.onend = () => {
     speakingActive = false;
+    setStatus("已就绪", "live");
     scheduleListening();
   };
   utterance.onerror = () => {
     speakingActive = false;
+    setStatus("已就绪", "live");
     scheduleListening();
   };
   window.speechSynthesis.speak(utterance);
@@ -359,8 +356,6 @@ async function sendQuestion(question: string) {
       throw new Error("没有听清，我再看一眼。");
     }
 
-    requestCount += 1;
-    requestCountEl!.textContent = String(requestCount);
     const newTurns: ConversationTurn[] = [
       { role: "user", content: question },
       { role: "assistant", content: reply },
@@ -386,11 +381,22 @@ async function toggleCamera() {
   }
 
   await startCamera();
+  micEnabled = true;
+  renderSensorButtons();
+  startSpeechRecognition();
 }
 
 function toggleMicrophone() {
   if (!mediaStream) {
-    setStatus("先开摄像头", "idle");
+    setStatus("待机", "idle");
+    return;
+  }
+
+  if (micEnabled && speakingActive) {
+    stopSpeechPlayback();
+    renderSensorButtons();
+    setStatus("聆听中", "listening");
+    startSpeechRecognition();
     return;
   }
 
@@ -403,7 +409,7 @@ function toggleMicrophone() {
   if (!micEnabled) {
     clearTimers();
     stopRecognition();
-    setStatus("麦克风关闭", "live");
+    setStatus("安静", "live");
     return;
   }
 

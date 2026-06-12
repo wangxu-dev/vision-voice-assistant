@@ -129,6 +129,7 @@ button {
 }
 
 .topbar,
+.tools,
 .dialogue,
 .lens-idle,
 .messages {
@@ -142,14 +143,13 @@ button {
   left: 22px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
   pointer-events: none;
 }
 
 .status,
 .tools,
-.metric,
 .mic-toggle,
 .voice-toggle {
   display: inline-flex;
@@ -158,7 +158,6 @@ button {
 }
 
 .status,
-.metric,
 .mic-toggle,
 .voice-toggle {
   border: 1px solid rgb(245 244 236 / 12%);
@@ -186,19 +185,12 @@ button {
 }
 
 .tools {
+  top: 22px;
+  right: 22px;
   gap: 8px;
   pointer-events: auto;
 }
 
-.metric {
-  gap: 7px;
-  min-width: 54px;
-  border-radius: 999px;
-  padding: 9px 10px;
-  color: #e9e4d3;
-}
-
-.metric svg,
 .mic-toggle svg,
 .voice-toggle svg,
 .line svg {
@@ -207,18 +199,29 @@ button {
   stroke-width: 1.8;
 }
 
-.metric strong {
-  font-size: 13px;
-}
-
 .mic-toggle,
 .voice-toggle {
-  width: 38px;
+  width: 46px;
   height: 38px;
-  border-radius: 50%;
+  border-radius: 999px;
   padding: 0;
   color: #e9e4d3;
   cursor: pointer;
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 180ms ease;
+}
+
+.mic-toggle:hover,
+.voice-toggle:hover,
+.mic-toggle:focus-visible,
+.voice-toggle:focus-visible {
+  border-color: rgb(245 244 236 / 22%);
+  background: rgb(245 244 236 / 10%);
+  outline: none;
+  transform: translateY(-1px);
 }
 
 .mic-toggle[aria-pressed="true"] {
@@ -329,8 +332,9 @@ button {
     left: 14px;
   }
 
-  .metric {
-    display: none;
+  .tools {
+    top: 14px;
+    right: 14px;
   }
 
   .dialogue {
