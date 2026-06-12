@@ -4,6 +4,7 @@ import {
   Image,
   LoaderCircle,
   Mic,
+  MicOff,
   Send,
   Sparkles,
   Volume2,
@@ -28,10 +29,12 @@ type BrowserSpeechRecognition = {
   onerror: (() => void) | null;
   onend: (() => void) | null;
   onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  abort: () => void;
   start: () => void;
 };
 
 type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
+
 type ConversationTurn = {
   role: "user" | "assistant";
   content: string;
@@ -40,6 +43,7 @@ type ConversationTurn = {
 const lensSurface = document.querySelector<HTMLDivElement>("#lensSurface");
 const cameraPreview = document.querySelector<HTMLVideoElement>("#cameraPreview");
 const captureCanvas = document.querySelector<HTMLCanvasElement>("#captureCanvas");
+const micToggleButton = document.querySelector<HTMLButtonElement>("#micToggleButton");
 const speakToggleButton = document.querySelector<HTMLButtonElement>("#speakToggleButton");
 const userLine = document.querySelector<HTMLDivElement>("#userLine");
 const questionText = document.querySelector<HTMLParagraphElement>("#questionText");
@@ -51,24 +55,29 @@ const captureCountEl = document.querySelector<HTMLElement>("#captureCount");
 const requestCountEl = document.querySelector<HTMLElement>("#requestCount");
 
 let mediaStream: MediaStream | null = null;
+let currentRecognition: BrowserSpeechRecognition | null = null;
 let captureCount = 0;
 let requestCount = 0;
+let micEnabled = false;
 let speechEnabled = true;
-let lastRequestAt = 0;
-let conversationActive = false;
 let recognitionActive = false;
 let awaitingModel = false;
+let speakingActive = false;
+let lastRequestAt = 0;
+let inputDebounceTimer: number | null = null;
 let restartTimer: number | null = null;
 let conversationHistory: ConversationTurn[] = [];
 
 const requestCooldownMs = 2500;
-const listenRestartDelayMs = 700;
+const inputDebounceMs = 700;
+const listenRestartDelayMs = 500;
 const appIcons = {
   Camera,
   Circle,
   Image,
   LoaderCircle,
   Mic,
+  MicOff,
   Send,
   Sparkles,
   Volume2,
@@ -81,6 +90,7 @@ const requiredElements = [
   lensSurface,
   cameraPreview,
   captureCanvas,
+  micToggleButton,
   speakToggleButton,
   userLine,
   questionText,
@@ -109,19 +119,34 @@ function setStatus(text: string, state: "idle" | "live" | "listening" | "thinkin
   lensSurface!.classList.toggle("is-thinking", state === "thinking");
 }
 
-function scheduleListening() {
-  if (!conversationActive || awaitingModel || recognitionActive) {
-    return;
+function renderSensorButtons() {
+  micToggleButton!.innerHTML = `<i data-lucide="${micEnabled ? "mic" : "mic-off"}"></i>`;
+  micToggleButton!.setAttribute("aria-pressed", String(micEnabled));
+  micToggleButton!.setAttribute("aria-label", micEnabled ? "关闭麦克风" : "打开麦克风");
+
+  speakToggleButton!.innerHTML = `<i data-lucide="${speechEnabled ? "volume-2" : "volume-x"}"></i>`;
+  speakToggleButton!.setAttribute("aria-pressed", String(speechEnabled));
+  speakToggleButton!.setAttribute("aria-label", speechEnabled ? "关闭语音播报" : "打开语音播报");
+  createIcons({ icons: appIcons });
+}
+
+function clearTimers() {
+  if (inputDebounceTimer) {
+    window.clearTimeout(inputDebounceTimer);
+    inputDebounceTimer = null;
   }
 
   if (restartTimer) {
     window.clearTimeout(restartTimer);
-  }
-
-  restartTimer = window.setTimeout(() => {
     restartTimer = null;
-    startSpeechRecognition();
-  }, listenRestartDelayMs);
+  }
+}
+
+function stopSpeechPlayback() {
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+  speakingActive = false;
 }
 
 function addMessage(role: "user" | "assistant", text: string) {
@@ -145,6 +170,22 @@ async function startCamera() {
   cameraPreview!.srcObject = mediaStream;
   await cameraPreview!.play();
   setStatus("已就绪", "live");
+}
+
+function stopCamera() {
+  clearTimers();
+  stopRecognition();
+  stopSpeechPlayback();
+  micEnabled = false;
+  mediaStream?.getTracks().forEach((track) => track.stop());
+  mediaStream = null;
+  cameraPreview!.srcObject = null;
+  questionText!.textContent = "";
+  assistantText!.textContent = "";
+  userLine!.classList.add("is-empty");
+  assistantLine!.classList.add("is-empty");
+  setStatus("待机", "idle");
+  renderSensorButtons();
 }
 
 function captureFrame() {
@@ -171,18 +212,70 @@ function captureFrame() {
 
 function speak(text: string) {
   if (!speechEnabled || !("speechSynthesis" in window)) {
+    scheduleListening();
     return;
   }
 
-  window.speechSynthesis.cancel();
+  stopRecognition();
+  stopSpeechPlayback();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "zh-CN";
   utterance.rate = 1;
+  utterance.onstart = () => {
+    speakingActive = true;
+  };
+  utterance.onend = () => {
+    speakingActive = false;
+    scheduleListening();
+  };
+  utterance.onerror = () => {
+    speakingActive = false;
+    scheduleListening();
+  };
   window.speechSynthesis.speak(utterance);
 }
 
+function stopRecognition() {
+  currentRecognition?.abort();
+  currentRecognition = null;
+  recognitionActive = false;
+}
+
+function scheduleListening() {
+  if (!micEnabled || !mediaStream || awaitingModel || recognitionActive || speakingActive) {
+    return;
+  }
+
+  if (restartTimer) {
+    window.clearTimeout(restartTimer);
+  }
+
+  restartTimer = window.setTimeout(() => {
+    restartTimer = null;
+    startSpeechRecognition();
+  }, listenRestartDelayMs);
+}
+
+function submitRecognizedText(transcript: string) {
+  if (!transcript) {
+    return;
+  }
+
+  questionText!.textContent = transcript;
+  userLine!.classList.remove("is-empty");
+
+  if (inputDebounceTimer) {
+    window.clearTimeout(inputDebounceTimer);
+  }
+
+  inputDebounceTimer = window.setTimeout(() => {
+    inputDebounceTimer = null;
+    void sendQuestion(transcript);
+  }, inputDebounceMs);
+}
+
 function startSpeechRecognition() {
-  if (recognitionActive || awaitingModel) {
+  if (!micEnabled || recognitionActive || awaitingModel || speakingActive) {
     return;
   }
 
@@ -194,7 +287,10 @@ function startSpeechRecognition() {
     return;
   }
 
+  stopSpeechPlayback();
+
   const recognition = new SpeechRecognition();
+  currentRecognition = recognition;
   recognition.lang = "zh-CN";
   recognition.interimResults = false;
   recognition.continuous = false;
@@ -205,29 +301,31 @@ function startSpeechRecognition() {
   };
   recognition.onerror = () => {
     recognitionActive = false;
-    setStatus("识别失败", "live");
+    currentRecognition = null;
+    setStatus("识别失败", mediaStream ? "live" : "idle");
     scheduleListening();
   };
   recognition.onend = () => {
     recognitionActive = false;
-    if (!awaitingModel) {
+    currentRecognition = null;
+    if (!awaitingModel && mediaStream) {
       setStatus("已就绪", "live");
       scheduleListening();
     }
   };
   recognition.onresult = (event: BrowserSpeechRecognitionEvent) => {
     const transcript = event.results[0]?.[0]?.transcript?.trim() ?? "";
-    questionText!.textContent = transcript || "没有识别到有效问题";
-    userLine!.classList.remove("is-empty");
-    if (transcript) {
-      void sendQuestion(transcript);
-    }
+    submitRecognizedText(transcript);
   };
 
   recognition.start();
 }
 
 async function sendQuestion(question: string) {
+  if (!mediaStream || awaitingModel) {
+    return;
+  }
+
   const now = Date.now();
   if (now - lastRequestAt < requestCooldownMs) {
     setStatus("稍后再问", "live");
@@ -236,6 +334,7 @@ async function sendQuestion(question: string) {
 
   lastRequestAt = now;
   awaitingModel = true;
+  stopRecognition();
 
   try {
     setStatus("思考中", "thinking");
@@ -257,7 +356,7 @@ async function sendQuestion(question: string) {
 
     const reply = data?.reply?.trim();
     if (!reply) {
-      throw new Error("AI 没有返回有效内容。");
+      throw new Error("没有听清，我再看一眼。");
     }
 
     requestCount += 1;
@@ -280,18 +379,39 @@ async function sendQuestion(question: string) {
   }
 }
 
-async function handleLensClick() {
-  conversationActive = true;
+async function toggleCamera() {
+  if (mediaStream) {
+    stopCamera();
+    return;
+  }
 
+  await startCamera();
+}
+
+function toggleMicrophone() {
   if (!mediaStream) {
-    await startCamera();
+    setStatus("先开摄像头", "idle");
+    return;
+  }
+
+  micEnabled = !micEnabled;
+  if (micEnabled) {
+    stopSpeechPlayback();
+  }
+  renderSensorButtons();
+
+  if (!micEnabled) {
+    clearTimers();
+    stopRecognition();
+    setStatus("麦克风关闭", "live");
+    return;
   }
 
   startSpeechRecognition();
 }
 
 lensSurface!.addEventListener("click", () => {
-  void handleLensClick().catch((error) => {
+  void toggleCamera().catch((error) => {
     const message = error instanceof Error ? error.message : "启动失败";
     setStatus(message, mediaStream ? "live" : "idle");
   });
@@ -306,14 +426,21 @@ lensSurface!.addEventListener("keydown", (event) => {
   lensSurface!.click();
 });
 
+micToggleButton!.addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleMicrophone();
+});
+
 speakToggleButton!.addEventListener("click", (event) => {
   event.stopPropagation();
   speechEnabled = !speechEnabled;
-  speakToggleButton!.innerHTML = `<i data-lucide="${speechEnabled ? "volume-2" : "volume-x"}"></i>`;
-  speakToggleButton!.setAttribute("aria-pressed", String(speechEnabled));
-  speakToggleButton!.setAttribute("aria-label", speechEnabled ? "关闭语音播报" : "打开语音播报");
-  createIcons({ icons: appIcons });
+  if (!speechEnabled) {
+    stopSpeechPlayback();
+  }
+  renderSensorButtons();
 });
+
+renderSensorButtons();
 
 declare global {
   interface Window {
