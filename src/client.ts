@@ -51,8 +51,13 @@ let captureCount = 0;
 let requestCount = 0;
 let speechEnabled = true;
 let lastRequestAt = 0;
+let conversationActive = false;
+let recognitionActive = false;
+let awaitingModel = false;
+let restartTimer: number | null = null;
 
 const requestCooldownMs = 2500;
+const listenRestartDelayMs = 700;
 const appIcons = {
   Camera,
   Circle,
@@ -97,6 +102,21 @@ function setStatus(text: string, state: "idle" | "live" | "listening" | "thinkin
   lensSurface!.classList.toggle("is-live", state !== "idle");
   lensSurface!.classList.toggle("is-listening", state === "listening");
   lensSurface!.classList.toggle("is-thinking", state === "thinking");
+}
+
+function scheduleListening() {
+  if (!conversationActive || awaitingModel || recognitionActive) {
+    return;
+  }
+
+  if (restartTimer) {
+    window.clearTimeout(restartTimer);
+  }
+
+  restartTimer = window.setTimeout(() => {
+    restartTimer = null;
+    startSpeechRecognition();
+  }, listenRestartDelayMs);
 }
 
 function addMessage(role: "user" | "assistant", text: string) {
@@ -157,6 +177,10 @@ function speak(text: string) {
 }
 
 function startSpeechRecognition() {
+  if (recognitionActive || awaitingModel) {
+    return;
+  }
+
   const SpeechRecognition =
     window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -170,11 +194,20 @@ function startSpeechRecognition() {
   recognition.interimResults = false;
   recognition.continuous = false;
 
-  recognition.onstart = () => setStatus("聆听中", "listening");
-  recognition.onerror = () => setStatus("识别失败", "live");
+  recognition.onstart = () => {
+    recognitionActive = true;
+    setStatus("聆听中", "listening");
+  };
+  recognition.onerror = () => {
+    recognitionActive = false;
+    setStatus("识别失败", "live");
+    scheduleListening();
+  };
   recognition.onend = () => {
-    if (!lensSurface!.classList.contains("is-thinking")) {
+    recognitionActive = false;
+    if (!awaitingModel) {
       setStatus("已就绪", "live");
+      scheduleListening();
     }
   };
   recognition.onresult = (event: BrowserSpeechRecognitionEvent) => {
@@ -197,6 +230,7 @@ async function sendQuestion(question: string) {
   }
 
   lastRequestAt = now;
+  awaitingModel = true;
 
   try {
     setStatus("思考中", "thinking");
@@ -229,10 +263,15 @@ async function sendQuestion(question: string) {
     const message = error instanceof Error ? error.message : "未知错误";
     addMessage("assistant", `处理失败：${message}`);
     setStatus("处理失败", "live");
+  } finally {
+    awaitingModel = false;
+    scheduleListening();
   }
 }
 
 async function handleLensClick() {
+  conversationActive = true;
+
   if (!mediaStream) {
     await startCamera();
   }
