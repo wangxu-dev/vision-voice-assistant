@@ -17,7 +17,12 @@ type ChatErrorResponse = {
 };
 
 type BrowserSpeechRecognitionEvent = {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+  resultIndex: number;
+  results: ArrayLike<
+    ArrayLike<{ transcript: string }> & {
+      isFinal: boolean;
+    }
+  >;
 };
 
 type BrowserSpeechRecognition = {
@@ -43,6 +48,7 @@ type CaptionPair = {
   id: number;
   question: string;
   answer?: string;
+  targetAnswer?: string;
   leaving?: boolean;
 };
 
@@ -65,20 +71,26 @@ let awaitingModel = false;
 let speakingActive = false;
 let speechStreamOpen = false;
 let lastRequestAt = 0;
+let lastSubmittedTranscript = "";
+let lastSubmittedAt = 0;
 let inputDebounceTimer: number | null = null;
 let restartTimer: number | null = null;
 let cameraStopTimer: number | null = null;
+let captionTypingTimer: number | null = null;
 let conversationHistory: ConversationTurn[] = [];
 let captionEntries: CaptionPair[] = [];
 let captionId = 0;
 let activeCaptionId: number | null = null;
 let speechSegments: string[] = [];
 
-const requestCooldownMs = 2500;
-const inputDebounceMs = 700;
-const listenRestartDelayMs = 500;
+const requestCooldownMs = 1600;
+const inputDebounceMs = 420;
+const listenRestartDelayMs = 260;
 const captionExitMs = 980;
-const minSpeechSegmentLength = 8;
+const minSpeechSegmentLength = 10;
+const duplicateTranscriptWindowMs = 5000;
+const captionTypingIntervalMs = 24;
+const captionTypingCharsPerTick = 2;
 const appIcons = {
   Camera,
   Circle,
@@ -137,6 +149,7 @@ function renderCaptions() {
   visibleEntries.forEach((entry, index, entries) => {
     const pair = document.createElement("div");
     pair.className = "caption-pair";
+    pair.dataset.captionId = String(entry.id);
     pair.classList.toggle("is-current", entry.id === activeCaptionId && !entry.leaving);
     pair.classList.toggle("is-old", index < entries.length - 1 || entry.leaving);
     pair.classList.toggle("is-leaving", entry.leaving ?? false);
@@ -148,7 +161,7 @@ function renderCaptions() {
       pair.append(question);
     }
 
-    if (entry.answer) {
+    if (entry.answer !== undefined) {
       const answer = document.createElement("p");
       answer.className = "caption-line answer";
       answer.textContent = entry.answer;
@@ -191,27 +204,87 @@ function pushCaptionAnswer(text: string) {
 
   if (current) {
     current.answer = text;
+    current.targetAnswer = text;
     renderCaptions();
     return;
   }
 
-  const entry: CaptionPair = { id: captionId, question: "", answer: text };
+  const entry: CaptionPair = { id: captionId, question: "", answer: text, targetAnswer: text };
   captionId += 1;
   activeCaptionId = entry.id;
   captionEntries = [...captionEntries, entry].slice(-3);
   renderCaptions();
 }
 
+function getCaptionAnswerElement(id: number) {
+  return captionStack!.querySelector<HTMLParagraphElement>(`[data-caption-id="${id}"] .caption-line.answer`);
+}
+
+function setCaptionAnswerText(entry: CaptionPair, text: string) {
+  entry.answer = text;
+  const answerElement = getCaptionAnswerElement(entry.id);
+
+  if (answerElement) {
+    answerElement.textContent = text;
+    return;
+  }
+
+  renderCaptions();
+}
+
+function scheduleCaptionTyping() {
+  if (captionTypingTimer) {
+    return;
+  }
+
+  captionTypingTimer = window.setTimeout(() => {
+    captionTypingTimer = null;
+    stepCaptionTyping();
+  }, captionTypingIntervalMs);
+}
+
+function stepCaptionTyping() {
+  const current = captionEntries.find((entry) => entry.id === activeCaptionId && !entry.leaving);
+
+  if (!current?.targetAnswer) {
+    return;
+  }
+
+  const visibleAnswer = current.answer ?? "";
+
+  if (visibleAnswer.length >= current.targetAnswer.length) {
+    return;
+  }
+
+  const nextLength = Math.min(visibleAnswer.length + captionTypingCharsPerTick, current.targetAnswer.length);
+  setCaptionAnswerText(current, current.targetAnswer.slice(0, nextLength));
+
+  if ((current.answer ?? "").length < current.targetAnswer.length) {
+    scheduleCaptionTyping();
+  }
+}
+
 function updateCaptionAnswer(text: string) {
   const current = captionEntries.find((entry) => entry.id === activeCaptionId && !entry.leaving);
 
   if (current) {
-    current.answer = text;
-    renderCaptions();
+    current.targetAnswer = text;
+
+    if (current.answer === undefined) {
+      current.answer = "";
+      renderCaptions();
+    }
+
+    scheduleCaptionTyping();
     return;
   }
 
-  pushCaptionAnswer(text);
+  const entry: CaptionPair = { id: captionId, question: "", answer: "", targetAnswer: text };
+  captionId += 1;
+  activeCaptionId = entry.id;
+  captionEntries = [...captionEntries, entry].slice(-3);
+  renderCaptions();
+  scheduleCaptionTyping();
 }
 
 function renderSensorButtons() {
@@ -239,6 +312,11 @@ function clearTimers() {
   if (cameraStopTimer) {
     window.clearTimeout(cameraStopTimer);
     cameraStopTimer = null;
+  }
+
+  if (captionTypingTimer) {
+    window.clearTimeout(captionTypingTimer);
+    captionTypingTimer = null;
   }
 }
 
@@ -377,7 +455,8 @@ function playNextSpeechSegment() {
   setStatus("播报中", "live");
   const utterance = new SpeechSynthesisUtterance(nextSegment);
   utterance.lang = "zh-CN";
-  utterance.rate = 1;
+  utterance.rate = 1.06;
+  utterance.pitch = 1;
   utterance.onstart = () => {
     speakingActive = true;
     setStatus("播报中", "live");
@@ -411,7 +490,7 @@ function takeSpeakableSegments(text: string, force = false) {
     const char = text[index];
     const segment = text.slice(startIndex, index + 1).trim();
     const isSentenceBreak = "。！？!?；;".includes(char);
-    const isSoftBreak = "，,、".includes(char) && segment.length >= 18;
+    const isSoftBreak = "，,、".includes(char) && segment.length >= 30;
 
     if ((isSentenceBreak || isSoftBreak) && segment.length >= minSpeechSegmentLength) {
       segments.push(segment);
@@ -449,8 +528,26 @@ function scheduleListening() {
   }, listenRestartDelayMs);
 }
 
+function normalizeTranscript(transcript: string) {
+  return transcript
+    .replace(/[，。！？!?、,.;\s]/g, "")
+    .trim();
+}
+
+function isMeaningfulTranscript(transcript: string) {
+  const normalized = normalizeTranscript(transcript);
+
+  if (normalized.length < 2) {
+    return false;
+  }
+
+  return !["啊", "嗯", "额", "呃", "哦", "噢", "喂"].includes(normalized);
+}
+
 function submitRecognizedText(transcript: string) {
-  if (!transcript) {
+  const trimmedTranscript = transcript.trim();
+
+  if (!trimmedTranscript || !isMeaningfulTranscript(trimmedTranscript)) {
     return;
   }
 
@@ -460,7 +557,16 @@ function submitRecognizedText(transcript: string) {
 
   inputDebounceTimer = window.setTimeout(() => {
     inputDebounceTimer = null;
-    void sendQuestion(transcript);
+    const now = Date.now();
+    const normalized = normalizeTranscript(trimmedTranscript);
+
+    if (normalized === lastSubmittedTranscript && now - lastSubmittedAt < duplicateTranscriptWindowMs) {
+      return;
+    }
+
+    lastSubmittedTranscript = normalized;
+    lastSubmittedAt = now;
+    void sendQuestion(trimmedTranscript);
   }, inputDebounceMs);
 }
 
@@ -482,8 +588,8 @@ function startSpeechRecognition() {
   const recognition = new SpeechRecognition();
   currentRecognition = recognition;
   recognition.lang = "zh-CN";
-  recognition.interimResults = false;
-  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.continuous = true;
 
   recognition.onstart = () => {
     recognitionActive = true;
@@ -504,8 +610,29 @@ function startSpeechRecognition() {
     }
   };
   recognition.onresult = (event: BrowserSpeechRecognitionEvent) => {
-    const transcript = event.results[0]?.[0]?.transcript?.trim() ?? "";
-    submitRecognizedText(transcript);
+    let finalTranscript = "";
+    let interimTranscript = "";
+
+    for (let index = event.resultIndex; index < event.results.length; index += 1) {
+      const result = event.results[index];
+      const transcript = result[0]?.transcript?.trim() ?? "";
+
+      if (!transcript) {
+        continue;
+      }
+
+      if (result.isFinal) {
+        finalTranscript += transcript;
+      } else {
+        interimTranscript += transcript;
+      }
+    }
+
+    if (interimTranscript) {
+      setStatus("听着呢", "listening");
+    }
+
+    submitRecognizedText(finalTranscript);
   };
 
   recognition.start();
