@@ -115,17 +115,20 @@ let captionEntries: CaptionPair[] = [];
 let captionId = 0;
 let activeCaptionId: number | null = null;
 let listeningCaptionId: number | null = null;
+let lastInterimTranscript = "";
+let lastInterimAt = 0;
 let revealedAnswerText = "";
 let speechSegments: SpeechSegment[] = [];
 
 const requestCooldownMs = 1600;
-const inputDebounceMs = 420;
+const inputDebounceMs = 760;
 const listenRestartDelayMs = 260;
 const captionExitMs = 980;
 const minSpeechSegmentLength = 10;
 const duplicateTranscriptWindowMs = 5000;
 const captionTypingIntervalMs = 24;
 const captionTypingCharsPerTick = 2;
+const interimCaptionThrottleMs = 120;
 const appIcons = {
   Camera,
   Circle,
@@ -240,10 +243,23 @@ function updateListeningCaption(text: string) {
     return;
   }
 
+  if (inputDebounceTimer) {
+    window.clearTimeout(inputDebounceTimer);
+    inputDebounceTimer = null;
+  }
+
+  const now = Date.now();
+  const normalized = normalizeTranscript(trimmedText);
+  if (normalized === lastInterimTranscript || now - lastInterimAt < interimCaptionThrottleMs) {
+    return;
+  }
+
+  lastInterimTranscript = normalized;
+  lastInterimAt = now;
+
   const current = captionEntries.find((entry) => entry.id === listeningCaptionId && !entry.leaving);
   if (current) {
-    current.question = trimmedText;
-    renderCaptions();
+    setCaptionQuestionText(current, trimmedText);
     return;
   }
 
@@ -263,14 +279,15 @@ function commitCaptionQuestion(text: string) {
   const current = captionEntries.find((entry) => entry.id === listeningCaptionId && !entry.leaving);
 
   if (current) {
-    current.question = text;
+    setCaptionQuestionText(current, text);
     activeCaptionId = current.id;
     listeningCaptionId = null;
-    renderCaptions();
+    lastInterimTranscript = "";
     return;
   }
 
   listeningCaptionId = null;
+  lastInterimTranscript = "";
   pushCaptionQuestion(text);
 }
 
@@ -293,6 +310,22 @@ function pushCaptionAnswer(text: string) {
 
 function getCaptionAnswerElement(id: number) {
   return captionStack!.querySelector<HTMLParagraphElement>(`[data-caption-id="${id}"] .caption-line.answer`);
+}
+
+function getCaptionQuestionElement(id: number) {
+  return captionStack!.querySelector<HTMLParagraphElement>(`[data-caption-id="${id}"] .caption-line.question`);
+}
+
+function setCaptionQuestionText(entry: CaptionPair, text: string) {
+  entry.question = text;
+  const questionElement = getCaptionQuestionElement(entry.id);
+
+  if (questionElement) {
+    questionElement.textContent = text;
+    return;
+  }
+
+  renderCaptions();
 }
 
 function setCaptionAnswerText(entry: CaptionPair, text: string) {

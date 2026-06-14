@@ -91,13 +91,13 @@ export function streamVisionModel(input: VisionChatInput) {
             }
 
             if (part.type === "error") {
-              console.error("视觉模型流式响应失败");
+              console.error("视觉模型流式响应失败", part.error);
               controller.enqueue(encoder.encode("视觉模型刚刚走神了，换个角度再问我一次。"));
               break;
             }
           }
         } catch (error) {
-          console.error("视觉模型流式响应失败");
+          console.error("视觉模型流式响应失败", error);
           controller.enqueue(encoder.encode("视觉模型刚刚走神了，换个角度再问我一次。"));
         } finally {
           controller.close();
