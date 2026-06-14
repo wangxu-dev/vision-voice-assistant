@@ -50,6 +50,7 @@ type CaptionPair = {
   answer?: string;
   targetAnswer?: string;
   leaving?: boolean;
+  listening?: boolean;
 };
 
 type CloudAsrMessage = {
@@ -189,6 +190,7 @@ function renderCaptions() {
     pair.className = "caption-pair";
     pair.dataset.captionId = String(entry.id);
     pair.classList.toggle("is-current", entry.id === activeCaptionId && !entry.leaving);
+    pair.classList.toggle("is-listening-draft", entry.listening ?? false);
     pair.classList.toggle("is-old", index < entries.length - 1 || entry.leaving);
     pair.classList.toggle("is-leaving", entry.leaving ?? false);
 
@@ -263,26 +265,27 @@ function updateListeningCaption(text: string) {
     return;
   }
 
-  const leavingIds = captionEntries
-    .filter((entry) => !entry.leaving)
-    .map((entry) => entry.id);
-  const entry: CaptionPair = { id: captionId, question: trimmedText };
+  const entry: CaptionPair = { id: captionId, question: trimmedText, listening: true };
   captionId += 1;
   listeningCaptionId = entry.id;
   activeCaptionId = entry.id;
   captionEntries = [...captionEntries, entry].slice(-3);
   renderCaptions();
-  leavingIds.forEach((id) => exitCaptionPair(id));
 }
 
 function commitCaptionQuestion(text: string) {
   const current = captionEntries.find((entry) => entry.id === listeningCaptionId && !entry.leaving);
 
   if (current) {
+    current.listening = false;
     setCaptionQuestionText(current, text);
     activeCaptionId = current.id;
     listeningCaptionId = null;
     lastInterimTranscript = "";
+
+    captionEntries
+      .filter((entry) => entry.id !== current.id && !entry.leaving)
+      .forEach((entry) => exitCaptionPair(entry.id));
     return;
   }
 
@@ -316,12 +319,24 @@ function getCaptionQuestionElement(id: number) {
   return captionStack!.querySelector<HTMLParagraphElement>(`[data-caption-id="${id}"] .caption-line.question`);
 }
 
+function syncCaptionPairClass(entry: CaptionPair) {
+  const pairElement = captionStack!.querySelector<HTMLDivElement>(`[data-caption-id="${entry.id}"]`);
+  if (!pairElement) {
+    return;
+  }
+
+  pairElement.classList.toggle("is-current", entry.id === activeCaptionId && !entry.leaving);
+  pairElement.classList.toggle("is-listening-draft", entry.listening ?? false);
+  pairElement.classList.toggle("is-leaving", entry.leaving ?? false);
+}
+
 function setCaptionQuestionText(entry: CaptionPair, text: string) {
   entry.question = text;
   const questionElement = getCaptionQuestionElement(entry.id);
 
   if (questionElement) {
     questionElement.textContent = text;
+    syncCaptionPairClass(entry);
     return;
   }
 
@@ -941,7 +956,7 @@ async function startCloudSpeechRecognition() {
 
   stopSpeechPlayback();
   recognitionActive = true;
-  setStatus("连接麦克风", "starting");
+  setStatus("连接麦克风", "listening");
 
   const socket = createAppWebSocket("/ws/asr");
   cloudAsrSocket = socket;
