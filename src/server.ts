@@ -1,6 +1,7 @@
 import { Hono } from "hono";
-import { serveStatic } from "hono/bun";
+import { serveStatic, upgradeWebSocket, websocket } from "hono/bun";
 import { hasArkConfig, streamVisionModel, type ConversationTurn } from "./ark";
+import { hasDashScopeConfig, proxyDashScopeAsr, proxyDashScopeTts } from "./dashscope-speech";
 
 type ChatRequest = {
   question?: string;
@@ -11,8 +12,56 @@ type ChatRequest = {
 const app = new Hono();
 
 app.get("/api/health", (context) => {
-  return context.json({ ok: true, modelConfigured: hasArkConfig() });
+  return context.json({
+    ok: true,
+    modelConfigured: hasArkConfig(),
+    speechConfigured: hasDashScopeConfig(),
+  });
 });
+
+app.get(
+  "/ws/asr",
+  upgradeWebSocket(() => {
+    let proxy: ReturnType<typeof proxyDashScopeAsr> | null = null;
+
+    return {
+      onOpen: (_event, ws) => {
+        proxy = proxyDashScopeAsr(ws);
+      },
+      onMessage: (event) => {
+        proxy?.receive(event.data);
+      },
+      onClose: () => {
+        proxy?.close();
+      },
+      onError: () => {
+        proxy?.close();
+      },
+    };
+  }),
+);
+
+app.get(
+  "/ws/tts",
+  upgradeWebSocket(() => {
+    let proxy: ReturnType<typeof proxyDashScopeTts> | null = null;
+
+    return {
+      onOpen: (_event, ws) => {
+        proxy = proxyDashScopeTts(ws);
+      },
+      onMessage: (event) => {
+        proxy?.receive(event.data);
+      },
+      onClose: () => {
+        proxy?.close();
+      },
+      onError: () => {
+        proxy?.close();
+      },
+    };
+  }),
+);
 
 app.post("/api/chat", async (context) => {
   const body = await context.req.json<ChatRequest>().catch(() => null);
@@ -67,4 +116,5 @@ console.log(`AI 视觉对话助手已启动：http://localhost:${port}`);
 export default {
   port,
   fetch: app.fetch,
+  websocket,
 };

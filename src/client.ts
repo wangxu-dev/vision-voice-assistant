@@ -16,6 +16,11 @@ type ChatErrorResponse = {
   error?: string;
 };
 
+type ConversationTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 type BrowserSpeechRecognitionEvent = {
   resultIndex: number;
   results: ArrayLike<
@@ -39,17 +44,31 @@ type BrowserSpeechRecognition = {
 
 type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
 
-type ConversationTurn = {
-  role: "user" | "assistant";
-  content: string;
-};
-
 type CaptionPair = {
   id: number;
   question: string;
   answer?: string;
   targetAnswer?: string;
   leaving?: boolean;
+};
+
+type CloudAsrMessage = {
+  type?: "ready" | "asr" | "done" | "closed" | "error";
+  text?: string;
+  isFinal?: boolean;
+  message?: string;
+  sampleRate?: number;
+};
+
+type CloudTtsMessage = {
+  type?: "ready" | "response.done" | "session.finished" | "closed" | "error";
+  message?: string;
+  sampleRate?: number;
+};
+
+type SpeechSegment = {
+  text: string;
+  revealed: boolean;
 };
 
 const lensSurface = document.querySelector<HTMLDivElement>("#lensSurface");
@@ -62,7 +81,21 @@ const messages = document.querySelector<HTMLDivElement>("#messages");
 const connectionStatus = document.querySelector<HTMLDivElement>("#connectionStatus");
 
 let mediaStream: MediaStream | null = null;
+let micStream: MediaStream | null = null;
 let currentRecognition: BrowserSpeechRecognition | null = null;
+let cloudAsrSocket: WebSocket | null = null;
+let micAudioContext: AudioContext | null = null;
+let micAudioSource: MediaStreamAudioSourceNode | null = null;
+let micProcessor: ScriptProcessorNode | null = null;
+let cloudTtsSocket: WebSocket | null = null;
+let ttsAudioContext: AudioContext | null = null;
+let ttsPlaybackTime = 0;
+let ttsOutputSampleRate: number | null = null;
+let cloudTtsReady = false;
+let cloudTtsActive = false;
+let pendingCloudRevealSegments: SpeechSegment[] = [];
+let usingCloudAsr = false;
+let usingCloudTts = false;
 let micEnabled = false;
 let speechEnabled = true;
 let cameraStarting = false;
@@ -81,7 +114,9 @@ let conversationHistory: ConversationTurn[] = [];
 let captionEntries: CaptionPair[] = [];
 let captionId = 0;
 let activeCaptionId: number | null = null;
-let speechSegments: string[] = [];
+let listeningCaptionId: number | null = null;
+let revealedAnswerText = "";
+let speechSegments: SpeechSegment[] = [];
 
 const requestCooldownMs = 1600;
 const inputDebounceMs = 420;
@@ -197,6 +232,46 @@ function pushCaptionQuestion(text: string) {
   captionEntries = [...captionEntries, entry].slice(-3);
   renderCaptions();
   leavingIds.forEach((id) => exitCaptionPair(id));
+}
+
+function updateListeningCaption(text: string) {
+  const trimmedText = text.trim();
+  if (!trimmedText || !isMeaningfulTranscript(trimmedText)) {
+    return;
+  }
+
+  const current = captionEntries.find((entry) => entry.id === listeningCaptionId && !entry.leaving);
+  if (current) {
+    current.question = trimmedText;
+    renderCaptions();
+    return;
+  }
+
+  const leavingIds = captionEntries
+    .filter((entry) => !entry.leaving)
+    .map((entry) => entry.id);
+  const entry: CaptionPair = { id: captionId, question: trimmedText };
+  captionId += 1;
+  listeningCaptionId = entry.id;
+  activeCaptionId = entry.id;
+  captionEntries = [...captionEntries, entry].slice(-3);
+  renderCaptions();
+  leavingIds.forEach((id) => exitCaptionPair(id));
+}
+
+function commitCaptionQuestion(text: string) {
+  const current = captionEntries.find((entry) => entry.id === listeningCaptionId && !entry.leaving);
+
+  if (current) {
+    current.question = text;
+    activeCaptionId = current.id;
+    listeningCaptionId = null;
+    renderCaptions();
+    return;
+  }
+
+  listeningCaptionId = null;
+  pushCaptionQuestion(text);
 }
 
 function pushCaptionAnswer(text: string) {
@@ -321,17 +396,32 @@ function clearTimers() {
 }
 
 function stopSpeechPlayback() {
+  cloudTtsSocket?.close(1000, "stop playback");
+  cloudTtsSocket = null;
+  cloudTtsReady = false;
+  cloudTtsActive = false;
+  pendingCloudRevealSegments = [];
+
+  if (ttsAudioContext) {
+    void ttsAudioContext.close();
+    ttsAudioContext = null;
+  }
+
+  ttsPlaybackTime = 0;
+  ttsOutputSampleRate = null;
+
   if ("speechSynthesis" in window) {
     window.speechSynthesis.cancel();
   }
   speechSegments = [];
+  revealedAnswerText = "";
   speechStreamOpen = false;
   speakingActive = false;
 }
 
 function addMessage(role: "user" | "assistant", text: string) {
   if (role === "user") {
-    pushCaptionQuestion(text);
+    commitCaptionQuestion(text);
   } else {
     pushCaptionAnswer(text);
   }
@@ -371,6 +461,8 @@ function stopCamera() {
   micEnabled = false;
   captionEntries = [];
   activeCaptionId = null;
+  listeningCaptionId = null;
+  revealedAnswerText = "";
   renderCaptions();
   setStatus("待机", "idle");
   renderSensorButtons();
@@ -407,7 +499,7 @@ function captureFrame() {
 }
 
 function beginSpeechStream() {
-  if (!speechEnabled || !("speechSynthesis" in window)) {
+  if (!speechEnabled) {
     return;
   }
 
@@ -416,10 +508,40 @@ function beginSpeechStream() {
   speakingActive = true;
   speechStreamOpen = true;
   setStatus("播报中", "live");
+
+  cloudTtsSocket = createAppWebSocket("/ws/tts");
+  cloudTtsSocket.binaryType = "arraybuffer";
+  cloudTtsSocket.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) {
+      revealPendingCloudSegment();
+      playPcmAudio(event.data);
+      return;
+    }
+
+    const message = parseClientJson<CloudTtsMessage>(event.data);
+    if (message?.type === "ready") {
+      usingCloudTts = true;
+      cloudTtsReady = true;
+      ensureTtsAudioContext(message.sampleRate);
+      flushSpeechSegments();
+      return;
+    }
+
+    if (message?.type === "error") {
+      usingCloudTts = false;
+      cloudTtsReady = false;
+      playNextBrowserSpeechSegment();
+    }
+  };
+  cloudTtsSocket.onerror = () => {
+    usingCloudTts = false;
+    cloudTtsReady = false;
+    playNextBrowserSpeechSegment();
+  };
 }
 
 function enqueueSpeechSegment(text: string) {
-  if (!speechEnabled || !("speechSynthesis" in window)) {
+  if (!speechEnabled) {
     return;
   }
 
@@ -428,11 +550,49 @@ function enqueueSpeechSegment(text: string) {
     return;
   }
 
-  speechSegments.push(segment);
-  playNextSpeechSegment();
+  speechSegments.push({ text: segment, revealed: false });
+  flushSpeechSegments();
 }
 
-function playNextSpeechSegment() {
+function revealSpeechSegment(segment: SpeechSegment) {
+  if (segment.revealed) {
+    return;
+  }
+
+  segment.revealed = true;
+  revealedAnswerText = `${revealedAnswerText}${segment.text}`;
+  updateCaptionAnswer(revealedAnswerText);
+}
+
+function revealPendingCloudSegment() {
+  const nextSegment = pendingCloudRevealSegments.shift();
+  if (nextSegment) {
+    revealSpeechSegment(nextSegment);
+  }
+}
+
+function flushSpeechSegments() {
+  if (!speechEnabled) {
+    return;
+  }
+
+  if (cloudTtsSocket?.readyState === WebSocket.OPEN && cloudTtsReady) {
+    while (speechSegments.length > 0) {
+      const nextSegment = speechSegments.shift();
+      if (nextSegment) {
+        cloudTtsSocket.send(JSON.stringify({ type: "text", text: nextSegment.text }));
+        pendingCloudRevealSegments.push(nextSegment);
+      }
+    }
+    return;
+  }
+
+  if (!cloudTtsSocket || cloudTtsSocket.readyState === WebSocket.CLOSED) {
+    playNextBrowserSpeechSegment();
+  }
+}
+
+function playNextBrowserSpeechSegment() {
   if (!speechEnabled || !("speechSynthesis" in window)) {
     return;
   }
@@ -453,25 +613,26 @@ function playNextSpeechSegment() {
 
   speakingActive = true;
   setStatus("播报中", "live");
-  const utterance = new SpeechSynthesisUtterance(nextSegment);
+  const utterance = new SpeechSynthesisUtterance(nextSegment.text);
   utterance.lang = "zh-CN";
   utterance.rate = 1.06;
   utterance.pitch = 1;
   utterance.onstart = () => {
     speakingActive = true;
     setStatus("播报中", "live");
+    revealSpeechSegment(nextSegment);
   };
   utterance.onend = () => {
-    playNextSpeechSegment();
+    playNextBrowserSpeechSegment();
   };
   utterance.onerror = () => {
-    playNextSpeechSegment();
+    playNextBrowserSpeechSegment();
   };
   window.speechSynthesis.speak(utterance);
 }
 
 function finishSpeechStream() {
-  if (!speechEnabled || !("speechSynthesis" in window)) {
+  if (!speechEnabled) {
     speakingActive = false;
     setStatus("已就绪", "live");
     scheduleListening();
@@ -479,7 +640,57 @@ function finishSpeechStream() {
   }
 
   speechStreamOpen = false;
-  playNextSpeechSegment();
+  flushSpeechSegments();
+
+  if (cloudTtsSocket?.readyState === WebSocket.OPEN) {
+    cloudTtsSocket.send(JSON.stringify({ type: "finish" }));
+  }
+}
+
+function ensureTtsAudioContext(sampleRate?: number) {
+  if (sampleRate && !ttsOutputSampleRate) {
+    ttsOutputSampleRate = sampleRate;
+  }
+
+  if (ttsAudioContext) {
+    return ttsAudioContext;
+  }
+
+  const options = ttsOutputSampleRate ? { sampleRate: ttsOutputSampleRate } : undefined;
+  ttsAudioContext = new AudioContext(options);
+  ttsPlaybackTime = ttsAudioContext.currentTime;
+  return ttsAudioContext;
+}
+
+function playPcmAudio(buffer: ArrayBuffer) {
+  const context = ensureTtsAudioContext();
+  const input = new Int16Array(buffer);
+  const audioBuffer = context.createBuffer(1, input.length, ttsOutputSampleRate ?? context.sampleRate);
+  const channel = audioBuffer.getChannelData(0);
+
+  for (let index = 0; index < input.length; index += 1) {
+    channel[index] = Math.max(-1, Math.min(1, input[index] / 32768));
+  }
+
+  const source = context.createBufferSource();
+  source.buffer = audioBuffer;
+  source.connect(context.destination);
+
+  const startAt = Math.max(context.currentTime + 0.03, ttsPlaybackTime);
+  source.start(startAt);
+  ttsPlaybackTime = startAt + audioBuffer.duration;
+  speakingActive = true;
+  cloudTtsActive = true;
+  setStatus("播报中", "live");
+
+  source.onended = () => {
+    if (!speechStreamOpen && context.currentTime >= ttsPlaybackTime - 0.05) {
+      cloudTtsActive = false;
+      speakingActive = false;
+      setStatus("已就绪", "live");
+      scheduleListening();
+    }
+  };
 }
 
 function takeSpeakableSegments(text: string, force = false) {
@@ -508,9 +719,118 @@ function takeSpeakableSegments(text: string, force = false) {
 }
 
 function stopRecognition() {
+  cloudAsrSocket?.close(1000, "stop recognition");
+  cloudAsrSocket = null;
+  usingCloudAsr = false;
+  stopMicCapture();
   currentRecognition?.abort();
   currentRecognition = null;
   recognitionActive = false;
+}
+
+function stopMicCapture() {
+  micProcessor?.disconnect();
+  micProcessor = null;
+  micAudioSource?.disconnect();
+  micAudioSource = null;
+
+  if (micAudioContext) {
+    void micAudioContext.close();
+    micAudioContext = null;
+  }
+
+  micStream?.getTracks().forEach((track) => track.stop());
+  micStream = null;
+}
+
+async function startMicCapture(socket: WebSocket, targetSampleRate?: number) {
+  if (!targetSampleRate) {
+    throw new Error("云端语音识别没有返回采样率。");
+  }
+
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+    },
+    video: false,
+  });
+
+  micAudioContext = new AudioContext();
+  micAudioSource = micAudioContext.createMediaStreamSource(micStream);
+  micProcessor = micAudioContext.createScriptProcessor(4096, 1, 1);
+
+  micProcessor.onaudioprocess = (event) => {
+    if (socket.readyState !== WebSocket.OPEN || awaitingModel || speakingActive) {
+      return;
+    }
+
+    const input = event.inputBuffer.getChannelData(0);
+    const pcm = downsampleToPcm16(input, micAudioContext!.sampleRate, targetSampleRate);
+    if (pcm.byteLength > 0) {
+      socket.send(pcm.buffer);
+    }
+  };
+
+  micAudioSource.connect(micProcessor);
+  micProcessor.connect(micAudioContext.destination);
+}
+
+function downsampleToPcm16(input: Float32Array, sourceSampleRate: number, targetSampleRate: number) {
+  if (targetSampleRate >= sourceSampleRate) {
+    return floatToPcm16(input);
+  }
+
+  const ratio = sourceSampleRate / targetSampleRate;
+  const outputLength = Math.floor(input.length / ratio);
+  const output = new Int16Array(outputLength);
+
+  for (let outputIndex = 0; outputIndex < outputLength; outputIndex += 1) {
+    const start = Math.floor(outputIndex * ratio);
+    const end = Math.min(Math.floor((outputIndex + 1) * ratio), input.length);
+    let sum = 0;
+
+    for (let inputIndex = start; inputIndex < end; inputIndex += 1) {
+      sum += input[inputIndex];
+    }
+
+    const sample = sum / Math.max(1, end - start);
+    output[outputIndex] = clampPcm16(sample);
+  }
+
+  return output;
+}
+
+function floatToPcm16(input: Float32Array) {
+  const output = new Int16Array(input.length);
+  for (let index = 0; index < input.length; index += 1) {
+    output[index] = clampPcm16(input[index]);
+  }
+  return output;
+}
+
+function clampPcm16(sample: number) {
+  const clamped = Math.max(-1, Math.min(1, sample));
+  return clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+}
+
+function createAppWebSocket(path: string) {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return new WebSocket(`${protocol}//${window.location.host}${path}`);
+}
+
+function parseClientJson<T>(data: unknown) {
+  if (typeof data !== "string") {
+    return null;
+  }
+
+  try {
+    return JSON.parse(data) as T;
+  } catch {
+    return null;
+  }
 }
 
 function scheduleListening() {
@@ -575,6 +895,97 @@ function startSpeechRecognition() {
     return;
   }
 
+  startCloudSpeechRecognition().catch(() => {
+    stopRecognition();
+    startBrowserSpeechRecognition();
+  });
+}
+
+async function startCloudSpeechRecognition() {
+  if (!micEnabled || recognitionActive || awaitingModel || speakingActive) {
+    return;
+  }
+
+  stopSpeechPlayback();
+  recognitionActive = true;
+  setStatus("连接麦克风", "starting");
+
+  const socket = createAppWebSocket("/ws/asr");
+  cloudAsrSocket = socket;
+  socket.binaryType = "arraybuffer";
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+
+    socket.onmessage = (event) => {
+      const message = parseClientJson<CloudAsrMessage>(event.data);
+      if (!message) {
+        return;
+      }
+
+      if (message.type === "ready") {
+        usingCloudAsr = true;
+        setStatus("聆听中", "listening");
+        startMicCapture(socket, message.sampleRate)
+          .then(() => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          })
+          .catch((error) => {
+            if (!settled) {
+              settled = true;
+              reject(error);
+            }
+          });
+        return;
+      }
+
+      if (message.type === "asr" && message.text) {
+        updateListeningCaption(message.text);
+        if (message.isFinal) {
+          submitRecognizedText(message.text);
+        } else {
+          setStatus("听着呢", "listening");
+        }
+        return;
+      }
+
+      if (message.type === "error") {
+        if (!settled) {
+          settled = true;
+          reject(new Error(message.message ?? "云端语音识别不可用。"));
+          return;
+        }
+        setStatus("语音识别异常", "live");
+      }
+    };
+
+    socket.onerror = () => {
+      if (!settled) {
+        settled = true;
+        reject(new Error("云端语音识别连接失败。"));
+      }
+    };
+
+    socket.onclose = () => {
+      stopMicCapture();
+      recognitionActive = false;
+      cloudAsrSocket = null;
+      if (!awaitingModel && mediaStream) {
+        setStatus("已就绪", "live");
+        scheduleListening();
+      }
+    };
+  });
+}
+
+function startBrowserSpeechRecognition() {
+  if (!micEnabled || recognitionActive || awaitingModel || speakingActive) {
+    return;
+  }
+
   const SpeechRecognition =
     window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -583,6 +994,7 @@ function startSpeechRecognition() {
     return;
   }
 
+  usingCloudAsr = false;
   stopSpeechPlayback();
 
   const recognition = new SpeechRecognition();
@@ -629,6 +1041,7 @@ function startSpeechRecognition() {
     }
 
     if (interimTranscript) {
+      updateListeningCaption(interimTranscript);
       setStatus("听着呢", "listening");
     }
 
@@ -695,7 +1108,10 @@ async function sendQuestion(question: string) {
       if (chunk) {
         reply += chunk;
         speechBuffer += chunk;
-        updateCaptionAnswer(reply);
+
+        if (!speechEnabled) {
+          updateCaptionAnswer(reply);
+        }
 
         const result = takeSpeakableSegments(speechBuffer);
         speechBuffer = result.rest;
@@ -711,7 +1127,9 @@ async function sendQuestion(question: string) {
     if (tail) {
       reply += tail;
       speechBuffer += tail;
-      updateCaptionAnswer(reply);
+      if (!speechEnabled) {
+        updateCaptionAnswer(reply);
+      }
     }
 
     const finalSegments = takeSpeakableSegments(speechBuffer, true);
