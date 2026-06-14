@@ -390,6 +390,11 @@ button {
   opacity: 1;
 }
 
+.caption-pair.is-listening-draft {
+  min-height: 38px;
+  animation: none;
+}
+
 .caption-pair.is-old {
   opacity: 0.62;
 }
@@ -402,6 +407,7 @@ button {
   margin: 0;
   width: fit-content;
   max-width: 100%;
+  min-height: 36px;
   border: 1px solid rgb(245 244 236 / 9%);
   border-radius: 999px;
   padding: 8px 12px;

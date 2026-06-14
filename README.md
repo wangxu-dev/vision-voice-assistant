@@ -2,7 +2,7 @@
 
 小望 Smallook 是一个基于摄像头截图和语音输入的 AI 视觉对话助手。用户通过麦克风提问，应用截取当前摄像头画面，并把问题和截图发送给后端，由视觉理解模型生成回答。
 
-当前版本：`v0.1.0`
+当前版本：`v0.2.0`
 
 作者：wangxu `<wx@aurise.dev>`
 
@@ -13,23 +13,23 @@
 对应关系：
 
 - 打开摄像头：前端通过浏览器摄像头 API 展示实时预览。
-- 打开麦克风：前端通过浏览器语音识别获取用户问题。
+- 打开麦克风：前端采集麦克风音频，并通过后端 WebSocket 代理接入实时语音识别。
 - AI 看到画面：用户说完后截取一帧摄像头画面发送给视觉理解模型。
-- AI 听到用户说话：浏览器将用户语音转为文字后发送给后端。
-- AI 给出回应：后端调用视觉理解模型，前端展示并可语音播报回复。
+- AI 听到用户说话：云端 ASR 将用户语音实时转写为文字，前端显示中间字幕。
+- AI 给出回应：后端调用视觉理解模型，前端展示并通过云端 TTS 播报回复。
 
 ## 当前状态
 
-已完成 `v0.1.0` 可演示版本：
+已完成可演示版本：
 
 - Bun + Hono 后端服务。
 - 同源静态页面挂载。
 - 原生 HTML、CSS、TypeScript 前端。
 - 摄像头预览。
-- 语音识别。
+- 百炼实时语音识别。
 - 摄像头截图。
-- `/api/chat` 视觉对话接口。
-- AI 回复展示与浏览器语音播报。
+- `/api/chat` 流式视觉对话接口。
+- AI 回复流式展示与百炼实时语音合成。
 - 沉浸式单画面交互界面。
 - 点击镜头开关摄像头，摄像头开启后自动进入聆听。
 - 独立控制麦克风输入和语音播报输出。
@@ -39,8 +39,10 @@
 - 桌面端和移动端沉浸式镜头布局。
 - 摄像头启动、关闭和字幕切换具备自然过渡。
 - 问答字幕按最近一轮展示，旧问答在新问题出现时退场。
+- 模型回复按文本流返回，前端按分句送入 TTS。
+- 字幕跟随语音节奏更新，实时识别字幕固定节点更新，避免界面抖动。
 
-视觉模型已通过 AI SDK 接入火山方舟 OpenAI 兼容接口。未配置密钥时，后端会返回本地占位回复，保证应用仍可启动并演示基础流程。
+视觉模型已通过 AI SDK 接入火山方舟 OpenAI 兼容接口。语音识别与语音合成通过后端同源 WebSocket 代理接入百炼 DashScope，API Key 不暴露给前端。
 
 ## 技术栈
 
@@ -49,8 +51,9 @@
 - 后端：Hono
 - 前端：原生 HTML、CSS、TypeScript
 - 摄像头：`navigator.mediaDevices.getUserMedia`
-- 语音识别：Web Speech API
-- 语音播报：`SpeechSynthesis`
+- 语音识别：DashScope `fun-asr-realtime`
+- 语音播报：DashScope `qwen3-tts-flash-realtime`
+- 本地音频：Web Audio API
 - 截图：Canvas
 - 图标：Lucide
 
@@ -97,13 +100,24 @@ PORT=3000
 ARK_API_KEY=
 ARK_MODEL=doubao-1-5-vision-pro-32k-250115
 ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
+
+DASHSCOPE_API_KEY=
+DASHSCOPE_ASR_MODEL=fun-asr-realtime
+DASHSCOPE_ASR_SAMPLE_RATE=16000
+DASHSCOPE_ASR_MAX_SENTENCE_SILENCE=900
+DASHSCOPE_ASR_WS_URL=wss://dashscope.aliyuncs.com/api-ws/v1/inference/
+DASHSCOPE_TTS_MODEL=qwen3-tts-flash-realtime
+DASHSCOPE_TTS_VOICE=Cherry
+DASHSCOPE_TTS_LANGUAGE=Auto
+DASHSCOPE_TTS_SAMPLE_RATE=24000
+DASHSCOPE_TTS_WS_URL=wss://dashscope.aliyuncs.com/api-ws/v1/realtime
 ```
 
-`ARK_API_KEY` 不要提交到仓库。
+`ARK_API_KEY` 和 `DASHSCOPE_API_KEY` 不要提交到仓库。
 
 ## 模型选择
 
-当前选择：
+视觉模型：
 
 ```txt
 doubao-1-5-vision-pro-32k-250115
@@ -114,8 +128,14 @@ doubao-1-5-vision-pro-32k-250115
 - 支持视觉理解，符合题目要求。
 - 国内服务接入和演示稳定性更可控。
 - 可通过 OpenAI 兼容接口接入 AI SDK。
+- 模型回复使用 AI SDK 流式文本输出，减少完整等待感。
 
-语音识别和语音播报暂不使用云端语音模型，优先使用浏览器原生能力控制成本。
+语音模型：
+
+```txt
+ASR: fun-asr-realtime
+TTS: qwen3-tts-flash-realtime
+```
 
 ## 成本控制
 
@@ -127,13 +147,15 @@ doubao-1-5-vision-pro-32k-250115
 - 前端过滤空问题。
 - 前端请求冷却，降低连续误触发。
 - 语音识别结果防抖后再提交，减少短时间重复请求。
+- ASR 中间结果只更新字幕，不触发视觉模型请求。
+- 字幕更新做节流，减少实时识别导致的界面抖动。
 - 播报期间暂停语音识别，减少回声触发造成的无效请求。
 - 仅保留最近少量文字历史，避免上下文成本无限增长。
+- 限制模型输出长度，避免口播内容过长。
 - API Key 只放后端。
 
 未采用或后续可扩展：
 
-- 云端语音识别模型。
 - 完整会话列表展示。
 - 重复问题过滤。
 - 错误重试限制。
@@ -147,7 +169,7 @@ doubao-1-5-vision-pro-32k-250115
 - `typescript`：类型检查。
 - `@types/bun`：Bun 运行时类型。
 
-原创功能包括：摄像头预览、语音输入流程、截图上传流程、对话展示、成本控制策略和后端接口组织。
+原创功能包括：摄像头预览、语音输入流程、云端语音代理、截图上传流程、对话展示、成本控制策略和后端接口组织。
 
 ## 设计文档
 
@@ -157,8 +179,9 @@ doubao-1-5-vision-pro-32k-250115
 
 ## Demo 视频
 
-待补充。
+[Smallook v0.2.0 Demo 视频](https://cloud.duapp.dev/s/QXTA/gmxm0few)
 
 ## 版本标记
 
 - `v0.1.0`：完成视觉对话助手 MVP、沉浸式界面、基础语音输入输出和提交文档。
+- `v0.2.0`：接入百炼实时语音识别和语音合成，优化实时字幕、防抖和流式语音体验。

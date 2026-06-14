@@ -1,6 +1,6 @@
 {
   "name": "smallook",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "小望 Smallook，一个基于摄像头与语音交互的 AI 视觉对话助手。",
   "author": {
     "name": "wangxu",
