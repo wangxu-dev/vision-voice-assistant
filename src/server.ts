@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
-import { askVisionModel, hasArkConfig, type ConversationTurn } from "./ark";
+import { hasArkConfig, streamVisionModel, type ConversationTurn } from "./ark";
 
 type ChatRequest = {
   question?: string;
@@ -26,13 +26,11 @@ app.post("/api/chat", async (context) => {
   }
 
   try {
-    const reply = await askVisionModel({
+    return streamVisionModel({
       question: body.question.trim(),
       imageDataUrl: body.imageDataUrl,
       history: normalizeHistory(body.history),
     });
-
-    return context.json({ reply, modelConfigured: hasArkConfig() });
   } catch (error) {
     const message = error instanceof Error ? error.message : "视觉模型调用失败。";
     return context.json({ error: message }, 502);

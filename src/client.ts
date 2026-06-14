@@ -12,8 +12,7 @@ import {
   createIcons,
 } from "lucide";
 
-type ChatResponse = {
-  reply?: string;
+type ChatErrorResponse = {
   error?: string;
 };
 
@@ -64,6 +63,7 @@ let cameraStarting = false;
 let recognitionActive = false;
 let awaitingModel = false;
 let speakingActive = false;
+let speechStreamOpen = false;
 let lastRequestAt = 0;
 let inputDebounceTimer: number | null = null;
 let restartTimer: number | null = null;
@@ -72,11 +72,13 @@ let conversationHistory: ConversationTurn[] = [];
 let captionEntries: CaptionPair[] = [];
 let captionId = 0;
 let activeCaptionId: number | null = null;
+let speechSegments: string[] = [];
 
 const requestCooldownMs = 2500;
 const inputDebounceMs = 700;
 const listenRestartDelayMs = 500;
 const captionExitMs = 980;
+const minSpeechSegmentLength = 8;
 const appIcons = {
   Camera,
   Circle,
@@ -200,6 +202,18 @@ function pushCaptionAnswer(text: string) {
   renderCaptions();
 }
 
+function updateCaptionAnswer(text: string) {
+  const current = captionEntries.find((entry) => entry.id === activeCaptionId && !entry.leaving);
+
+  if (current) {
+    current.answer = text;
+    renderCaptions();
+    return;
+  }
+
+  pushCaptionAnswer(text);
+}
+
 function renderSensorButtons() {
   micToggleButton!.innerHTML = `<i data-lucide="${micEnabled ? "mic" : "mic-off"}"></i>`;
   micToggleButton!.setAttribute("aria-pressed", String(micEnabled));
@@ -232,6 +246,8 @@ function stopSpeechPlayback() {
   if ("speechSynthesis" in window) {
     window.speechSynthesis.cancel();
   }
+  speechSegments = [];
+  speechStreamOpen = false;
   speakingActive = false;
 }
 
@@ -242,6 +258,10 @@ function addMessage(role: "user" | "assistant", text: string) {
     pushCaptionAnswer(text);
   }
 
+  appendMessage(role, text);
+}
+
+function appendMessage(role: "user" | "assistant", text: string) {
   const item = document.createElement("div");
   item.className = `message ${role}`;
   item.textContent = text;
@@ -308,17 +328,54 @@ function captureFrame() {
   return captureCanvas.toDataURL("image/jpeg", 0.72);
 }
 
-function speak(text: string) {
+function beginSpeechStream() {
   if (!speechEnabled || !("speechSynthesis" in window)) {
-    scheduleListening();
     return;
   }
 
   stopRecognition();
   stopSpeechPlayback();
   speakingActive = true;
+  speechStreamOpen = true;
   setStatus("播报中", "live");
-  const utterance = new SpeechSynthesisUtterance(text);
+}
+
+function enqueueSpeechSegment(text: string) {
+  if (!speechEnabled || !("speechSynthesis" in window)) {
+    return;
+  }
+
+  const segment = text.trim();
+  if (!segment) {
+    return;
+  }
+
+  speechSegments.push(segment);
+  playNextSpeechSegment();
+}
+
+function playNextSpeechSegment() {
+  if (!speechEnabled || !("speechSynthesis" in window)) {
+    return;
+  }
+
+  if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+    return;
+  }
+
+  const nextSegment = speechSegments.shift();
+  if (!nextSegment) {
+    if (!speechStreamOpen) {
+      speakingActive = false;
+      setStatus("已就绪", "live");
+      scheduleListening();
+    }
+    return;
+  }
+
+  speakingActive = true;
+  setStatus("播报中", "live");
+  const utterance = new SpeechSynthesisUtterance(nextSegment);
   utterance.lang = "zh-CN";
   utterance.rate = 1;
   utterance.onstart = () => {
@@ -326,16 +383,49 @@ function speak(text: string) {
     setStatus("播报中", "live");
   };
   utterance.onend = () => {
-    speakingActive = false;
-    setStatus("已就绪", "live");
-    scheduleListening();
+    playNextSpeechSegment();
   };
   utterance.onerror = () => {
+    playNextSpeechSegment();
+  };
+  window.speechSynthesis.speak(utterance);
+}
+
+function finishSpeechStream() {
+  if (!speechEnabled || !("speechSynthesis" in window)) {
     speakingActive = false;
     setStatus("已就绪", "live");
     scheduleListening();
-  };
-  window.speechSynthesis.speak(utterance);
+    return;
+  }
+
+  speechStreamOpen = false;
+  playNextSpeechSegment();
+}
+
+function takeSpeakableSegments(text: string, force = false) {
+  const segments: string[] = [];
+  let startIndex = 0;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const segment = text.slice(startIndex, index + 1).trim();
+    const isSentenceBreak = "。！？!?；;".includes(char);
+    const isSoftBreak = "，,、".includes(char) && segment.length >= 18;
+
+    if ((isSentenceBreak || isSoftBreak) && segment.length >= minSpeechSegmentLength) {
+      segments.push(segment);
+      startIndex = index + 1;
+    }
+  }
+
+  const rest = text.slice(startIndex);
+  if (force && rest.trim()) {
+    segments.push(rest.trim());
+    return { segments, rest: "" };
+  }
+
+  return { segments, rest };
 }
 
 function stopRecognition() {
@@ -448,13 +538,59 @@ async function sendQuestion(question: string) {
       body: JSON.stringify({ question, imageDataUrl, history }),
     });
 
-    const data = (await response.json().catch(() => null)) as ChatResponse | null;
-
     if (!response.ok) {
-      throw new Error(data?.error ?? `请求失败：${response.status}`);
+      const contentType = response.headers.get("Content-Type") ?? "";
+      const data = contentType.includes("application/json")
+        ? ((await response.json().catch(() => null)) as ChatErrorResponse | null)
+        : null;
+      const responseText = await response.text().catch(() => "");
+      const message = (data?.error ?? responseText) || `请求失败：${response.status}`;
+      throw new Error(message);
     }
 
-    const reply = data?.reply?.trim();
+    if (!response.body) {
+      throw new Error("模型没有返回可读取的内容。");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let reply = "";
+    let speechBuffer = "";
+
+    if (speechEnabled) {
+      beginSpeechStream();
+    }
+
+    while (true) {
+      const { value, done } = await reader.read();
+      const chunk = decoder.decode(value ?? new Uint8Array(), { stream: !done });
+
+      if (chunk) {
+        reply += chunk;
+        speechBuffer += chunk;
+        updateCaptionAnswer(reply);
+
+        const result = takeSpeakableSegments(speechBuffer);
+        speechBuffer = result.rest;
+        result.segments.forEach((segment) => enqueueSpeechSegment(segment));
+      }
+
+      if (done) {
+        break;
+      }
+    }
+
+    const tail = decoder.decode();
+    if (tail) {
+      reply += tail;
+      speechBuffer += tail;
+      updateCaptionAnswer(reply);
+    }
+
+    const finalSegments = takeSpeakableSegments(speechBuffer, true);
+    finalSegments.segments.forEach((segment) => enqueueSpeechSegment(segment));
+
+    reply = reply.trim();
     if (!reply) {
       throw new Error("没有听清，我再看一眼。");
     }
@@ -464,10 +600,11 @@ async function sendQuestion(question: string) {
       { role: "assistant", content: reply },
     ];
     conversationHistory = [...conversationHistory, ...newTurns].slice(-8);
-    addMessage("assistant", reply);
-    speak(reply);
-    setStatus("已回复", "live");
+    appendMessage("assistant", reply);
+    finishSpeechStream();
+    setStatus(speakingActive ? "播报中" : "已回复", "live");
   } catch (error) {
+    stopSpeechPlayback();
     const message = error instanceof Error ? error.message : "未知错误";
     addMessage("assistant", `处理失败：${message}`);
     setStatus("处理失败", "live");

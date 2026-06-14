@@ -1,5 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { generateText } from "ai";
+import { streamText } from "ai";
 
 export type VisionChatInput = {
   question: string;
@@ -30,11 +30,19 @@ export function hasArkConfig() {
   return Boolean(Bun.env.ARK_API_KEY);
 }
 
-export async function askVisionModel(input: VisionChatInput) {
+export function streamVisionModel(input: VisionChatInput) {
   const apiKey = Bun.env.ARK_API_KEY;
 
   if (!apiKey) {
-    return "当前后端还没有配置 ARK_API_KEY。我已经收到你的问题和摄像头截图，配置模型密钥后会返回真实视觉理解结果。";
+    return new Response(
+      "当前后端还没有配置 ARK_API_KEY。我已经收到你的问题和摄像头截图，配置模型密钥后会返回真实视觉理解结果。",
+      {
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-cache",
+        },
+      },
+    );
   }
 
   const provider = createOpenAICompatible({
@@ -43,10 +51,10 @@ export async function askVisionModel(input: VisionChatInput) {
     baseURL: Bun.env.ARK_BASE_URL ?? defaultBaseUrl,
   });
 
-  const result = await generateText({
+  const result = streamText({
     model: provider.chatModel(Bun.env.ARK_MODEL ?? defaultModel),
-    temperature: 0.2,
-    maxOutputTokens: 600,
+    temperature: 0.25,
+    maxOutputTokens: 260,
     system: systemPrompt,
     messages: [
       ...(input.history ?? []).slice(-6).map((turn) => ({
@@ -69,5 +77,37 @@ export async function askVisionModel(input: VisionChatInput) {
     ],
   });
 
-  return result.text.trim();
+  const encoder = new TextEncoder();
+
+  return new Response(
+    new ReadableStream({
+      async start(controller) {
+        try {
+          for await (const part of result.fullStream) {
+            if (part.type === "text-delta") {
+              controller.enqueue(encoder.encode(part.text));
+            }
+
+            if (part.type === "error") {
+              console.error("视觉模型流式响应失败");
+              controller.enqueue(encoder.encode("视觉模型刚刚走神了，换个角度再问我一次。"));
+              break;
+            }
+          }
+        } catch (error) {
+          console.error("视觉模型流式响应失败");
+          controller.enqueue(encoder.encode("视觉模型刚刚走神了，换个角度再问我一次。"));
+        } finally {
+          controller.close();
+        }
+      },
+    }),
+    {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+      },
+    },
+  );
 }
