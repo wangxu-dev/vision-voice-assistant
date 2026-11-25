@@ -39,5 +39,8 @@ API Key 只存在后端。前端不直连百炼。
 
 当前工具：
 
-- `get_current_time`
-- `echo`
+- `get_current_time`：读取当前时间。
+- `echo`：回显文本参数。
+- `calculate`：执行四则运算。
+- `save_note` / `list_notes`：写入和读取会话笔记。
+- `create_todo` / `list_todos` / `complete_todo`：写入、读取、更新结构化待办。

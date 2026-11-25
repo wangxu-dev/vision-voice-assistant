@@ -13,7 +13,7 @@
 - 后端 `/ws/omni` 代理百炼 Realtime WebSocket，API Key 不进浏览器。
 - 用户语音、模型语音、字幕都来自同一条 Omni 会话，不再拆 ASR / 视觉模型 / TTS。
 - 画面不是上传视频文件，而是实时 JPEG 抽帧（官方能力：流式图像帧）。
-- 服务端接了两个测试工具：`get_current_time`、`echo`。
+- 服务端接了一组测试工具：时间、回显、计算、笔记、待办。用于验证模型能不能读、写、带参数调用、连续调用。
 
 ## 技术栈
 
@@ -52,7 +52,7 @@ bun run typecheck
 ```txt
 PORT=3000
 DASHSCOPE_API_KEY=
-DASHSCOPE_OMNI_MODEL=qwen3.5-omni-plus-realtime
+DASHSCOPE_OMNI_MODEL=qwen3.5-omni-flash-realtime
 DASHSCOPE_OMNI_VOICE=Ethan
 DASHSCOPE_REGION=cn
 DASHSCOPE_WORKSPACE_ID=
@@ -69,9 +69,34 @@ DASHSCOPE_OMNI_ASR_MODEL=qwen3-asr-flash-realtime
 官方文档：百炼「实时（Qwen-Omni-Realtime）」。
 
 - 一条 WebSocket 同时收音频和图像帧，同时出文本和音频。
-- `qwen3.5-omni-plus-realtime` 支持语义 VAD、工具调用、语音打断。
+- `qwen3.5-omni-flash-realtime` / `qwen3.5-omni-plus-realtime` 支持语义 VAD、工具调用、语音打断。
 - 视频以抽帧方式输入，建议 1 帧/秒。
 - 联网搜索和工具调用不能同时开。当前只开了工具调用。
+
+## 测试工具
+
+当前工具库在 `src/tools.ts`：
+
+- `get_current_time`：获取当前时间，验证读取能力。
+- `echo`：回显文本，验证字符串参数。
+- `calculate`：简单四则运算，验证数字和枚举参数。
+- `save_note` / `list_notes`：保存和读取短笔记，验证会话内状态写入与读取。
+- `create_todo` / `list_todos` / `complete_todo`：创建、查询、完成待办，验证结构化状态和多步工具调用。
+
+本地工具输入输出测试：
+
+```bash
+bun run test:tools
+```
+
+可直接语音测试：
+
+```txt
+现在几点？
+帮我算一下 23 乘以 19。
+记一下：我喜欢极简的实时语音界面。然后问：你刚才记了什么？
+帮我创建一个待办：测试 Omni 工具调用。然后列出待办，再把第一个完成。
+```
 
 ## 第三方依赖
 

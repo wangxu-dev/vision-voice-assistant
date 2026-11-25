@@ -42,6 +42,7 @@ export function proxyOmniRealtime(client: ClientSocket) {
   let sessionReady = false;
   let inflightTools = 0;
   let audioDeltaCount = 0;
+  let hasSentInputAudio = false;
   const pendingAudio: string[] = [];
   const pendingImages: string[] = [];
   const upstream = new WebSocket(buildOmniUrl(), {
@@ -160,17 +161,22 @@ export function proxyOmniRealtime(client: ClientSocket) {
     }
 
     while (pendingAudio.length > 0) {
+      hasSentInputAudio = true;
       sendEvent(upstream, {
         type: "input_audio_buffer.append",
         audio: pendingAudio.shift(),
       });
     }
 
-    while (pendingImages.length > 0) {
+    while (hasSentInputAudio && pendingImages.length > 0) {
       sendEvent(upstream, {
         type: "input_image_buffer.append",
         image: pendingImages.shift(),
       });
+    }
+
+    if (!hasSentInputAudio && pendingImages.length > 3) {
+      pendingImages.splice(0, pendingImages.length - 3);
     }
   }
 
@@ -245,14 +251,24 @@ export function proxyOmniRealtime(client: ClientSocket) {
       return;
     }
 
+    hasSentInputAudio = true;
     sendEvent(upstream, {
       type: "input_audio_buffer.append",
       audio,
     });
+    flushPending();
   }
 
   function appendImage(image: string) {
     if (!image) {
+      return;
+    }
+
+    if (!hasSentInputAudio) {
+      pendingImages.push(image);
+      if (pendingImages.length > 3) {
+        pendingImages.splice(0, pendingImages.length - 3);
+      }
       return;
     }
 

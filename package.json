@@ -21,6 +21,8 @@
     "build:client": "bun build src/client.ts --target browser --outdir public/assets",
     "dev": "bun run build:client && bun --hot src/server.ts",
     "start": "bun run build:client && bun src/server.ts",
+    "test:tools": "bun scripts/tool-smoke.ts",
+    "test:realtime": "bun scripts/realtime-probe.ts",
     "typecheck": "bunx tsc --noEmit"
   },
   "dependencies": {
